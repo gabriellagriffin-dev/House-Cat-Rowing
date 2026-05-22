@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/rowing-mobile/"
+title = "Rowing Analyzer (Mobile)"
+version = "1.0.0"
+id = "artifacts/rowing-mobile"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/rowing-mobile/" ]
+localPort = 18397
+
+[services.development]
+run = "pnpm --filter @workspace/rowing-mobile run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/rowing-mobile", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/rowing-mobile", "run", "serve" ]
+
+[services.env]
+PORT = "18397"
+BASE_PATH = "/rowing-mobile/"
