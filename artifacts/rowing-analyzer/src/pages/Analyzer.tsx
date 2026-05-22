@@ -236,11 +236,59 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
 
 // ─── Session Record ──────────────────────────────────────────────────────────
 
+// ─── Boat configuration ───────────────────────────────────────────────────────
+
+type BoatClass = "1x" | "2x" | "2-" | "2+" | "4-" | "4+" | "4x" | "8+";
+type RowingSide = "port" | "starboard" | "sculling";
+type ScullingOar = "port" | "starboard";
+
+interface BoatConfig {
+  boatClass: BoatClass;
+  seatNumber: number;       // 1 = stroke (stern), N = bow
+  side: RowingSide;
+  scullingOar?: ScullingOar; // which oar the accelerometer is on (sculling only)
+}
+
+const BOAT_CLASSES: { value: BoatClass; label: string; seats: number; forcedSide?: RowingSide }[] = [
+  { value: "1x", label: "Single",      seats: 1, forcedSide: "sculling" },
+  { value: "2x", label: "Double",      seats: 2, forcedSide: "sculling" },
+  { value: "2-", label: "Pair",        seats: 2 },
+  { value: "2+", label: "Coxed Pair",  seats: 2 },
+  { value: "4x", label: "Quad",        seats: 4, forcedSide: "sculling" },
+  { value: "4-", label: "Four",        seats: 4 },
+  { value: "4+", label: "Coxed Four",  seats: 4 },
+  { value: "8+", label: "Eight",       seats: 8 },
+];
+
+const SEAT_NAMES = (seats: number): { value: number; label: string }[] =>
+  Array.from({ length: seats }, (_, i) => ({
+    value: i + 1,
+    label: i === 0 ? `1 – Stroke` : i === seats - 1 ? `${i + 1} – Bow` : `${i + 1}`,
+  }));
+
+const DEFAULT_BOAT_CONFIG: BoatConfig = {
+  boatClass: "1x",
+  seatNumber: 1,
+  side: "sculling",
+  scullingOar: "port",
+};
+
+function boatConfigLabel(cfg: BoatConfig): string {
+  const bc = BOAT_CLASSES.find(b => b.value === cfg.boatClass);
+  const seatLabel = cfg.seatNumber === 1 ? "Stroke" :
+    cfg.seatNumber === (bc?.seats ?? 1) ? "Bow" : `Seat ${cfg.seatNumber}`;
+  const sideLabel = cfg.side === "sculling"
+    ? `Sculling — ${cfg.scullingOar === "port" ? "Port (left)" : "Starboard (right)"} oar sensor`
+    : cfg.side === "port" ? "Port blade" : "Starboard blade";
+  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}`;
+}
+
 interface SessionRecord {
   id: string;
   fileName: string;
   data: DataPoint[];
   deviceLabels: [string, string];
+  boatConfig: BoatConfig;
   summary: {
     duration: number;
     strokeCount: number;
@@ -271,8 +319,26 @@ export default function Analyzer() {
   const [isDragging, setIsDragging]           = useState(false);
   const [sessions, setSessions]               = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
+
+  // Derived: which boat class info is selected
+  const activeBCInfo = BOAT_CLASSES.find(b => b.value === boatConfig.boatClass)!;
+  const isScullOnly  = !!activeBCInfo.forcedSide;
+
+  const updateBoatClass = (cls: BoatClass) => {
+    const info = BOAT_CLASSES.find(b => b.value === cls)!;
+    setBoatConfig(prev => ({
+      ...prev,
+      boatClass: cls,
+      // clamp seat to new max
+      seatNumber: Math.min(prev.seatNumber, info.seats),
+      // force sculling if single/double/quad
+      side: info.forcedSide ?? (prev.side === "sculling" ? "port" : prev.side),
+      scullingOar: info.forcedSide === "sculling" ? (prev.scullingOar ?? "port") : prev.scullingOar,
+    }));
+  };
 
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -319,6 +385,7 @@ export default function Analyzer() {
           fileName: file!.name,
           data: parsed,
           deviceLabels: detectedLabels,
+          boatConfig: { ...boatConfig },
           summary: quickSummary(parsed),
         };
         setSessions(prev => [...prev, newSession]);
@@ -813,6 +880,105 @@ export default function Analyzer() {
   // ── Upload / Sessions overview ─────────────────────────────────────────────
 
   if (!activeSessionId || !data || !stats) {
+    // ── Boat config panel (shared across both upload screens) ──
+    const BoatConfigPanel = (
+      <div className="bg-card border rounded-xl p-5 space-y-4">
+        <p className="text-sm font-semibold text-foreground">Boat Setup</p>
+
+        {/* Boat class */}
+        <div>
+          <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Boat class</p>
+          <div className="flex flex-wrap gap-1.5">
+            {BOAT_CLASSES.map(bc => (
+              <button
+                key={bc.value}
+                onClick={() => updateBoatClass(bc.value)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  boatConfig.boatClass === bc.value
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background border-border text-foreground hover:border-primary/60"
+                }`}
+              >
+                <span className="font-mono">{bc.value}</span>
+                <span className="ml-1.5 text-[10px] opacity-70">{bc.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-6">
+          {/* Seat number */}
+          {activeBCInfo.seats > 1 && (
+            <div>
+              <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Seat</p>
+              <select
+                value={boatConfig.seatNumber}
+                onChange={e => setBoatConfig(prev => ({ ...prev, seatNumber: Number(e.target.value) }))}
+                className="text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {SEAT_NAMES(activeBCInfo.seats).map(s => (
+                  <option key={s.value} value={s.value}>{s.label}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Side — sweep boats only */}
+          {!isScullOnly && (
+            <div>
+              <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Blade side</p>
+              <div className="flex gap-2">
+                {(["port", "starboard"] as RowingSide[]).map(side => (
+                  <button
+                    key={side}
+                    onClick={() => setBoatConfig(prev => ({ ...prev, side }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      boatConfig.side === side
+                        ? side === "port"
+                          ? "bg-red-500 text-white border-red-500"
+                          : "bg-green-600 text-white border-green-600"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}
+                  >
+                    {side === "port" ? "Port (left)" : "Starboard (right)"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Sculling oar — sculling boats */}
+          {(isScullOnly || boatConfig.side === "sculling") && (
+            <div>
+              <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Accelerometer on</p>
+              <div className="flex gap-2">
+                {(["port", "starboard"] as ScullingOar[]).map(oar => (
+                  <button
+                    key={oar}
+                    onClick={() => setBoatConfig(prev => ({ ...prev, scullingOar: oar }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      boatConfig.scullingOar === oar
+                        ? oar === "port"
+                          ? "bg-red-500 text-white border-red-500"
+                          : "bg-green-600 text-white border-green-600"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}
+                  >
+                    {oar === "port" ? "Port oar (left)" : "Starboard oar (right)"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Summary line */}
+        <p className="text-xs text-muted-foreground border-t pt-3">
+          <span className="font-medium text-foreground">{boatConfigLabel(boatConfig)}</span>
+        </p>
+      </div>
+    );
+
     // DropZone sub-component (reused in both empty and sessions-list states)
     const DropZone = (
       <div
@@ -838,16 +1004,17 @@ export default function Analyzer() {
     if (sessions.length === 0) {
       return (
         <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
-          <div className="max-w-md w-full">
-            <div className="text-center mb-8">
+          <div className="max-w-xl w-full space-y-4">
+            <div className="text-center mb-6">
               <div className="flex items-center justify-center gap-2 mb-3">
                 <Activity className="text-primary h-7 w-7" />
                 <h1 className="text-3xl font-bold tracking-tight text-primary">Rowing Analyzer</h1>
               </div>
               <p className="text-muted-foreground">Upload accelerometer session files to analyse and compare your rowing.</p>
             </div>
+            {BoatConfigPanel}
             {DropZone}
-            <p className="text-xs text-muted-foreground text-center mt-4">All processing happens in your browser. No data leaves your device.</p>
+            <p className="text-xs text-muted-foreground text-center">All processing happens in your browser. No data leaves your device.</p>
           </div>
         </div>
       );
@@ -890,6 +1057,7 @@ export default function Analyzer() {
                       </Button>
                     </div>
                     <CardDescription className="text-xs">{s.deviceLabels[0]} / {s.deviceLabels[1]}</CardDescription>
+                    <p className="text-xs text-muted-foreground mt-0.5 truncate">{boatConfigLabel(s.boatConfig)}</p>
                   </CardHeader>
                   <CardContent className="pt-0">
                     <div className="grid grid-cols-3 gap-2 text-center mt-2">
@@ -913,20 +1081,27 @@ export default function Analyzer() {
                   </CardContent>
                 </Card>
               ))}
-              {/* Add session card */}
-              <div className={`rounded-lg border-2 border-dashed p-4 ${isDragging ? "border-primary bg-primary/5" : "border-border"} transition-colors`}
-                onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={handleFileUpload}>
-                <div className="h-full flex flex-col items-center justify-center text-center py-4 gap-2">
-                  <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center">
-                    <UploadCloud className="h-5 w-5 text-muted-foreground" />
-                  </div>
-                  <p className="text-sm font-medium text-muted-foreground">Add another session</p>
-                  <div className="relative mt-1">
-                    <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
-                    <Button variant="outline" size="sm">Select File</Button>
-                  </div>
+            </div>
+          </div>
+
+          {/* Boat config + add session */}
+          <div className="space-y-3">
+            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Add another session</h2>
+            {BoatConfigPanel}
+            <div
+              className={`rounded-lg border-2 border-dashed p-5 ${isDragging ? "border-primary bg-primary/5" : "border-border"} transition-colors`}
+              onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleFileUpload}
+            >
+              <div className="flex flex-col items-center justify-center text-center gap-2">
+                <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center">
+                  <UploadCloud className="h-5 w-5 text-muted-foreground" />
+                </div>
+                <p className="text-sm font-medium text-muted-foreground">Drag and drop, or select a file</p>
+                <div className="relative mt-1">
+                  <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
+                  <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
                 </div>
               </div>
             </div>
@@ -1011,6 +1186,47 @@ export default function Analyzer() {
       </header>
 
       <main className="container mx-auto px-4 pt-8 space-y-6">
+
+        {/* Boat config badge */}
+        {activeSession?.boatConfig && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {(() => {
+              const cfg = activeSession.boatConfig;
+              const bc  = BOAT_CLASSES.find(b => b.value === cfg.boatClass);
+              return (
+                <>
+                  <span className="font-semibold bg-primary/10 text-primary px-2.5 py-1 rounded-full">
+                    {bc?.label ?? cfg.boatClass}
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="text-muted-foreground">
+                    {cfg.seatNumber === 1 ? "Stroke (seat 1)" :
+                      cfg.seatNumber === (bc?.seats ?? 1) ? `Bow (seat ${cfg.seatNumber})` :
+                      `Seat ${cfg.seatNumber}`}
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  {cfg.side === "sculling" ? (
+                    <span className={`px-2 py-0.5 rounded-full font-medium ${
+                      cfg.scullingOar === "port"
+                        ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
+                        : "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                    }`}>
+                      Sculling — {cfg.scullingOar === "port" ? "Port" : "Starboard"} oar sensor
+                    </span>
+                  ) : (
+                    <span className={`px-2 py-0.5 rounded-full font-medium ${
+                      cfg.side === "port"
+                        ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
+                        : "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                    }`}>
+                      {cfg.side === "port" ? "Port" : "Starboard"} blade
+                    </span>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        )}
 
         {/* KPIs */}
         <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
