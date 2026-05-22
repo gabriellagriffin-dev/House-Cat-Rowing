@@ -63,107 +63,111 @@
 
 :root {
   color-scheme: light;
-  
-  /* Cool Blues and Teals */
-  --background: 210 20% 98%;
-  --foreground: 220 25% 14%;
-  
-  --border: 214 20% 88%;
-  
+
+  /* Ocean — blue-green palette */
+  --background: 200 40% 97%;
+  --foreground: 210 40% 13%;
+
+  --border: 196 25% 87%;
+
   --card: 0 0% 100%;
-  --card-foreground: 220 25% 14%;
-  --card-border: 214 20% 90%;
-  
+  --card-foreground: 210 40% 13%;
+  --card-border: 196 25% 89%;
+
   --popover: 0 0% 100%;
-  --popover-foreground: 220 25% 14%;
-  --popover-border: 214 20% 90%;
-  
-  --primary: 200 95% 45%;
+  --popover-foreground: 210 40% 13%;
+  --popover-border: 196 25% 89%;
+
+  /* Deep teal — the water */
+  --primary: 186 82% 32%;
   --primary-foreground: 0 0% 100%;
-  
-  --secondary: 210 16% 93%;
-  --secondary-foreground: 220 25% 20%;
-  
-  --muted: 210 16% 95%;
-  --muted-foreground: 215 14% 48%;
-  
-  --accent: 210 16% 92%;
-  --accent-foreground: 220 25% 14%;
-  
+
+  --secondary: 196 28% 92%;
+  --secondary-foreground: 210 35% 20%;
+
+  --muted: 196 28% 94%;
+  --muted-foreground: 205 18% 46%;
+
+  --accent: 165 45% 90%;
+  --accent-foreground: 165 50% 22%;
+
   --destructive: 0 84% 55%;
   --destructive-foreground: 0 0% 100%;
-  
-  --input: 214 20% 88%;
-  --ring: 200 95% 45%;
-  
-  --sidebar: 210 20% 96%;
-  --sidebar-foreground: 220 25% 20%;
-  --sidebar-border: 214 20% 88%;
-  --sidebar-primary: 200 95% 45%;
-  --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 210 20% 92%;
-  --sidebar-accent-foreground: 220 25% 14%;
-  --sidebar-ring: 200 95% 45%;
 
-  --chart-1: 211 100% 47%;
-  --chart-2: 250 100% 68%;
-  --chart-3: 130 100% 28%;
-  --chart-4: 0 91% 34%;
-  --chart-5: 330 81% 60%;
-  
+  --input: 196 25% 87%;
+  --ring: 186 82% 32%;
+
+  --sidebar: 200 35% 95%;
+  --sidebar-foreground: 210 35% 20%;
+  --sidebar-border: 196 25% 87%;
+  --sidebar-primary: 186 82% 32%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 196 28% 91%;
+  --sidebar-accent-foreground: 210 40% 13%;
+  --sidebar-ring: 186 82% 32%;
+
+  /* Blues + greens chart palette */
+  --chart-1: 186 82% 36%;   /* ocean teal */
+  --chart-2: 152 65% 34%;   /* emerald */
+  --chart-3: 205 90% 48%;   /* bright blue */
+  --chart-4: 168 70% 38%;   /* seafoam */
+  --chart-5: 232 80% 60%;   /* indigo-blue */
+
   --app-font-sans: 'Inter', sans-serif;
   --app-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  --radius: 0.375rem;
+  --radius: 0.5rem;
 }
 
 .dark {
   color-scheme: dark;
-  
-  --background: 220 22% 10%;
-  --foreground: 210 20% 92%;
-  
-  --border: 220 15% 20%;
-  
-  --card: 220 20% 13%;
-  --card-foreground: 210 20% 92%;
-  --card-border: 220 15% 22%;
-  
-  --popover: 220 20% 13%;
-  --popover-foreground: 210 20% 92%;
-  --popover-border: 220 15% 22%;
-  
-  --primary: 200 95% 45%;
-  --primary-foreground: 0 0% 100%;
-  
-  --secondary: 220 15% 18%;
-  --secondary-foreground: 210 20% 85%;
-  
-  --muted: 220 15% 16%;
-  --muted-foreground: 215 12% 55%;
-  
-  --accent: 220 15% 18%;
-  --accent-foreground: 210 20% 92%;
-  
-  --destructive: 0 75% 58%;
-  --destructive-foreground: 0 0% 100%;
-  
-  --input: 220 15% 22%;
-  --ring: 200 95% 45%;
-  
-  --sidebar: 220 22% 9%;
-  --sidebar-foreground: 210 20% 85%;
-  --sidebar-border: 220 15% 18%;
-  --sidebar-primary: 200 95% 45%;
-  --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 220 15% 18%;
-  --sidebar-accent-foreground: 210 20% 85%;
-  --sidebar-ring: 200 95% 45%;
 
-  --chart-1: 211 100% 55%;
-  --chart-2: 250 100% 74%;
-  --chart-3: 130 100% 36%;
-  --chart-4: 0 91% 42%;
-  --chart-5: 330 81% 65%;
+  /* Deep navy — night on the water */
+  --background: 214 42% 8%;
+  --foreground: 196 22% 91%;
+
+  --border: 214 18% 19%;
+
+  --card: 214 35% 11%;
+  --card-foreground: 196 22% 91%;
+  --card-border: 214 18% 21%;
+
+  --popover: 214 35% 11%;
+  --popover-foreground: 196 22% 91%;
+  --popover-border: 214 18% 21%;
+
+  /* Slightly brighter teal in dark so it pops */
+  --primary: 186 78% 42%;
+  --primary-foreground: 214 42% 8%;
+
+  --secondary: 214 18% 17%;
+  --secondary-foreground: 196 22% 84%;
+
+  --muted: 214 18% 15%;
+  --muted-foreground: 205 14% 54%;
+
+  --accent: 165 40% 16%;
+  --accent-foreground: 165 55% 72%;
+
+  --destructive: 0 72% 58%;
+  --destructive-foreground: 0 0% 100%;
+
+  --input: 214 18% 21%;
+  --ring: 186 78% 42%;
+
+  --sidebar: 214 42% 7%;
+  --sidebar-foreground: 196 22% 84%;
+  --sidebar-border: 214 18% 17%;
+  --sidebar-primary: 186 78% 42%;
+  --sidebar-primary-foreground: 214 42% 8%;
+  --sidebar-accent: 214 18% 17%;
+  --sidebar-accent-foreground: 196 22% 84%;
+  --sidebar-ring: 186 78% 42%;
+
+  --chart-1: 186 78% 48%;   /* bright teal */
+  --chart-2: 152 65% 44%;   /* emerald */
+  --chart-3: 205 90% 58%;   /* sky blue */
+  --chart-4: 168 70% 46%;   /* seafoam */
+  --chart-5: 232 80% 68%;   /* indigo-blue */
 }
 
 @layer base {
