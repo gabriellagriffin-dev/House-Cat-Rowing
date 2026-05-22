@@ -1,17 +1,23 @@
 import { useState, useMemo, useCallback } from "react";
 import * as XLSX from "xlsx";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import {
+  Card, CardContent, CardHeader, CardTitle, CardDescription,
+} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, AreaChart, Area, Legend, ScatterChart, Scatter,
-  ReferenceLine, ReferenceArea,
+  ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
+  Scatter, ReferenceLine, ReferenceArea, ComposedChart, Bar,
 } from "recharts";
 import { useToast } from "@/hooks/use-toast";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
 import { CSVLink } from "react-csv";
 import { useTheme } from "@/components/theme-provider";
+
+// ─── Types ───────────────────────────────────────────────────────────────────
 
 interface DataPoint {
   time: number;
@@ -23,77 +29,199 @@ interface DataPoint {
 interface Stroke {
   strokeNumber: number;
   time: number;
-  duration: number;
+  duration: number;   // seconds since previous stroke
   peakForce: number;
   symmetry: number;
+  instantSpm: number; // 60 / duration
 }
 
-interface RestSegment {
-  start: number;
-  end: number;
-}
+interface RestSegment { start: number; end: number; }
+
+// ─── Constants ───────────────────────────────────────────────────────────────
 
 const CHART_COLORS = {
-  blue: "#0079F2",
+  blue:   "#0079F2",
   purple: "#795EFF",
-  green: "#009118",
+  green:  "#009118",
   orange: "#FF8A00",
-  red: "#A60808",
+  red:    "#A60808",
+  gray:   "#94a3b8",
 };
 
-const MAX_CHART_POINTS = 3000;
-const MIN_STROKE_GAP = 1.5; // seconds — safe for up to ~40 spm
-const REST_MIN_DURATION = 5;  // seconds of low activity to classify as rest
-const REST_MERGE_GAP = 8;     // seconds — merge adjacent rest windows this close together
-const REST_THRESHOLD_FACTOR = 0.45; // fraction of session median below which a window is "rest"
+const MAX_CHART_POINTS   = 3000;
+const MIN_STROKE_GAP     = 1.5;   // s — safe for up to ~40 spm
+const REST_MIN_DURATION  = 5;     // s of low activity → rest segment
+const REST_MERGE_GAP     = 8;     // s — merge adjacent quiet windows
+const REST_FACTOR        = 0.45;  // fraction of session median → "rest"
 
-function formatDuration(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function formatDuration(s: number): string {
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60);
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  return `${m}:${String(sec).padStart(2, "0")}`;
 }
 
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
+function formatTime(s: number): string {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, "0")}`;
 }
 
-function downsample(arr: DataPoint[], maxPoints: number): DataPoint[] {
-  if (arr.length <= maxPoints) return arr;
-  const step = arr.length / maxPoints;
-  const result: DataPoint[] = [];
-  for (let i = 0; i < maxPoints; i++) result.push(arr[Math.round(i * step)]);
-  return result;
+function downsample(arr: DataPoint[], max: number): DataPoint[] {
+  if (arr.length <= max) return arr;
+  const step = arr.length / max;
+  return Array.from({ length: max }, (_, i) => arr[Math.round(i * step)]);
 }
 
-function median(arr: number[]): number {
-  const sorted = [...arr].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+function medianOf(arr: number[]): number {
+  const s = [...arr].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
+
+/** Parse "T06:41:17.595" or "06:41:17.595" or "2024-01-01T06:41:17.595" → seconds */
+function parseTimeString(raw: string): number | null {
+  const s = String(raw).trim();
+  // Match HH:MM:SS or HH:MM:SS.mmm anywhere in the string
+  const m = s.match(/(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?/);
+  if (!m) return null;
+  return parseInt(m[1]) * 3600 + parseInt(m[2]) * 60 + parseInt(m[3]) +
+    (m[4] ? parseFloat("0." + m[4]) : 0);
+}
+
+// ─── Parsing ─────────────────────────────────────────────────────────────────
+
+/**
+ * Detect and parse two layouts:
+ *  1. INTERLEAVED: single AccX/Y/Z columns, DeviceName col distinguishes Boat vs Oar
+ *  2. COLUMNAR: two sets of xyz columns (original assumption)
+ */
+function parseSheet(raw: unknown[][]): DataPoint[] {
+  if (raw.length < 2) return [];
+  const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
+
+  // ---- Layout 1: interleaved (DeviceName column present) ----
+  const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+  if (deviceColIdx !== -1) {
+    // Find AccX, AccY, AccZ columns
+    const findIdx = (...pats: RegExp[]) => {
+      for (const p of pats) { const i = headers.findIndex(h => p.test(h)); if (i !== -1) return i; }
+      return -1;
+    };
+    const timeIdx = findIdx(/^time$/i, /time/i);
+    const axIdx   = findIdx(/accx/i, /acc.*x/i, /ax\b/i);
+    const ayIdx   = findIdx(/accy/i, /acc.*y/i, /ay\b/i);
+    const azIdx   = findIdx(/accz/i, /acc.*z/i, /az\b/i);
+
+    if (timeIdx === -1 || axIdx === -1) return [];
+
+    const rows = raw.slice(1) as unknown[][];
+    // Separate by device — try "Boat"/"Oar", fall back to first two unique device names
+    const deviceNames = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
+    const dev1Name = deviceNames.find(n => /boat/i.test(n)) ?? deviceNames[0] ?? "";
+    const dev2Name = deviceNames.find(n => /oar/i.test(n)) ?? deviceNames[1] ?? "";
+
+    const dev1Rows = rows.filter(r => String(r[deviceColIdx]).trim() === dev1Name);
+    const dev2Rows = rows.filter(r => String(r[deviceColIdx]).trim() === dev2Name);
+
+    // Parse times
+    const toSec = (r: unknown[]): number | null => {
+      const v = r[timeIdx];
+      if (v === null || v === undefined || v === "") return null;
+      if (typeof v === "number") return v;
+      const parsed = parseTimeString(String(v));
+      return parsed;
+    };
+
+    const points: DataPoint[] = [];
+    const len = Math.min(dev1Rows.length, dev2Rows.length);
+
+    // Get session start time so we can offset to 0
+    let t0: number | null = null;
+    for (let i = 0; i < len; i++) {
+      const t = toSec(dev1Rows[i]);
+      if (t !== null) { t0 = t; break; }
+    }
+    if (t0 === null) return [];
+
+    // Handle midnight wrap (session spanning 23:59→00:00)
+    let prevT = t0;
+    const daySeconds = 86400;
+
+    for (let i = 0; i < len; i++) {
+      let t = toSec(dev1Rows[i]);
+      if (t === null) continue;
+      // Handle midnight roll-over
+      if (t < prevT - 3600) t += daySeconds;
+      prevT = t;
+
+      const r1 = dev1Rows[i];
+      const r2 = dev2Rows[i];
+      const s1x = Number(r1[axIdx]) || 0;
+      const s1y = Number(r1[ayIdx ?? axIdx]) || 0;
+      const s1z = Number(r1[azIdx ?? axIdx]) || 0;
+      const s2x = Number(r2[axIdx]) || 0;
+      const s2y = Number(r2[ayIdx ?? axIdx]) || 0;
+      const s2z = Number(r2[azIdx ?? axIdx]) || 0;
+      points.push({
+        time: t - t0,
+        s1x, s1y, s1z, s2x, s2y, s2z,
+        s1mag: Math.sqrt(s1x*s1x + s1y*s1y + s1z*s1z),
+        s2mag: Math.sqrt(s2x*s2x + s2y*s2y + s2z*s2z),
+      });
+    }
+    return points;
+  }
+
+  // ---- Layout 2: columnar (original) ----
+  const findCol = (...pats: RegExp[]): number => {
+    for (const p of pats) { const i = headers.findIndex(h => p.test(h)); if (i !== -1) return i; }
+    return -1;
+  };
+  const tI   = findCol(/^(time|timestamp|t|ms|elapsed)$/i, /time/i) !== -1 ? findCol(/^(time|timestamp|t|ms|elapsed)$/i, /time/i) : 0;
+  const s1xI = findCol(/s1.*x/i, /x1/i) !== -1 ? findCol(/s1.*x/i, /x1/i) : 1;
+  const s1yI = findCol(/s1.*y/i, /y1/i) !== -1 ? findCol(/s1.*y/i, /y1/i) : 2;
+  const s1zI = findCol(/s1.*z/i, /z1/i) !== -1 ? findCol(/s1.*z/i, /z1/i) : 3;
+  const s2xI = findCol(/s2.*x/i, /x2/i) !== -1 ? findCol(/s2.*x/i, /x2/i) : 4;
+  const s2yI = findCol(/s2.*y/i, /y2/i) !== -1 ? findCol(/s2.*y/i, /y2/i) : 5;
+  const s2zI = findCol(/s2.*z/i, /z2/i) !== -1 ? findCol(/s2.*z/i, /z2/i) : 6;
+
+  const rows = raw.slice(1) as unknown[][];
+  const parsed = rows.map((row, idx) => {
+    const s1x = Number(row[s1xI]) || 0, s1y = Number(row[s1yI]) || 0, s1z = Number(row[s1zI]) || 0;
+    const s2x = Number(row[s2xI]) || 0, s2y = Number(row[s2yI]) || 0, s2z = Number(row[s2zI]) || 0;
+    const rawT = Number(row[tI]);
+    return { time: isNaN(rawT) ? idx : rawT, s1x, s1y, s1z, s2x, s2y, s2z,
+      s1mag: Math.sqrt(s1x*s1x+s1y*s1y+s1z*s1z), s2mag: Math.sqrt(s2x*s2x+s2y*s2y+s2z*s2z) };
+  }).filter(d => !isNaN(d.time));
+
+  const maxSpan = parsed[parsed.length-1]?.time - parsed[0]?.time;
+  const scale = maxSpan > 7200 ? 0.001 : 1;
+  const t0col = parsed[0]?.time ?? 0;
+  for (const d of parsed) d.time = (d.time - t0col) * scale;
+  return parsed;
+}
+
+// ─── Component ───────────────────────────────────────────────────────────────
 
 export default function Analyzer() {
-  const [isDragging, setIsDragging] = useState(false);
-  const [data, setData] = useState<DataPoint[] | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const { toast } = useToast();
-  const { theme, setTheme } = useTheme();
+  const [isDragging, setIsDragging]   = useState(false);
+  const [data, setData]               = useState<DataPoint[] | null>(null);
+  const [fileName, setFileName]       = useState<string | null>(null);
+  const [deviceLabels, setDeviceLabels] = useState<[string,string]>(["Sensor 1","Sensor 2"]);
+  const { toast }                     = useToast();
+  const { theme, setTheme }           = useTheme();
 
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-
     let file: File | null = null;
-    if ("dataTransfer" in e) {
-      if (e.dataTransfer.files?.length > 0) file = e.dataTransfer.files[0];
-    } else if ("target" in e && e.target.files?.length > 0) {
-      file = e.target.files[0];
-    }
+    if ("dataTransfer" in e) { if (e.dataTransfer.files?.length > 0) file = e.dataTransfer.files[0]; }
+    else if ("target" in e && e.target.files?.length > 0) file = e.target.files[0];
     if (!file) return;
-
     setFileName(file.name);
 
     const reader = new FileReader();
@@ -103,223 +231,171 @@ export default function Analyzer() {
         const wb = XLSX.read(bstr, { type: "binary" });
         const wsname = wb.SheetNames[0];
         const ws = wb.Sheets[wsname];
-
         const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 });
+
         if (raw.length < 2) {
           toast({ title: "Error", description: "Spreadsheet has no data rows", variant: "destructive" });
           return;
         }
 
+        // Detect device labels for interleaved format
         const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
-
-        const findCol = (...patterns: RegExp[]): number => {
-          for (const pat of patterns) {
-            const idx = headers.findIndex(h => pat.test(h));
-            if (idx !== -1) return idx;
-          }
-          return -1;
-        };
-
-        const timeIdx = findCol(/^(time|timestamp|t|ms|elapsed)$/i, /time/i, /^t$/i);
-        const s1xIdx  = findCol(/^(s1[_\s]?x|x1|ax1|accel1[_\s]?x|sensor1[_\s]?x)$/i, /s1.*x/i, /x1/i);
-        const s1yIdx  = findCol(/^(s1[_\s]?y|y1|ay1|accel1[_\s]?y|sensor1[_\s]?y)$/i, /s1.*y/i, /y1/i);
-        const s1zIdx  = findCol(/^(s1[_\s]?z|z1|az1|accel1[_\s]?z|sensor1[_\s]?z)$/i, /s1.*z/i, /z1/i);
-        const s2xIdx  = findCol(/^(s2[_\s]?x|x2|ax2|accel2[_\s]?x|sensor2[_\s]?x)$/i, /s2.*x/i, /x2/i);
-        const s2yIdx  = findCol(/^(s2[_\s]?y|y2|ay2|accel2[_\s]?y|sensor2[_\s]?y)$/i, /s2.*y/i, /y2/i);
-        const s2zIdx  = findCol(/^(s2[_\s]?z|z2|az2|accel2[_\s]?z|sensor2[_\s]?z)$/i, /s2.*z/i, /z2/i);
-
-        const tI   = timeIdx !== -1 ? timeIdx : 0;
-        const s1xI = s1xIdx  !== -1 ? s1xIdx  : 1;
-        const s1yI = s1yIdx  !== -1 ? s1yIdx  : 2;
-        const s1zI = s1zIdx  !== -1 ? s1zIdx  : 3;
-        const s2xI = s2xIdx  !== -1 ? s2xIdx  : 4;
-        const s2yI = s2yIdx  !== -1 ? s2yIdx  : 5;
-        const s2zI = s2zIdx  !== -1 ? s2zIdx  : 6;
-
-        const rows = raw.slice(1) as unknown[][];
-        const parsedData: DataPoint[] = rows
-          .map((row, idx) => {
-            const s1x = Number(row[s1xI]) || 0;
-            const s1y = Number(row[s1yI]) || 0;
-            const s1z = Number(row[s1zI]) || 0;
-            const s2x = Number(row[s2xI]) || 0;
-            const s2y = Number(row[s2yI]) || 0;
-            const s2z = Number(row[s2zI]) || 0;
-            const rawTime = Number(row[tI]);
-            return {
-              time: isNaN(rawTime) ? idx : rawTime,
-              s1x, s1y, s1z, s2x, s2y, s2z,
-              s1mag: Math.sqrt(s1x*s1x + s1y*s1y + s1z*s1z),
-              s2mag: Math.sqrt(s2x*s2x + s2y*s2y + s2z*s2z),
-            };
-          })
-          .filter(d => !isNaN(d.time));
-
-        if (parsedData.length === 0) {
-          toast({ title: "Error", description: "No valid data rows found", variant: "destructive" });
-          return;
+        const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+        if (deviceColIdx !== -1) {
+          const rows = raw.slice(1) as unknown[][];
+          const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
+          const d1 = names.find(n => /boat/i.test(n)) ?? names[0] ?? "Sensor 1";
+          const d2 = names.find(n => /oar/i.test(n))  ?? names[1] ?? "Sensor 2";
+          setDeviceLabels([d1, d2]);
+        } else {
+          setDeviceLabels(["Sensor 1", "Sensor 2"]);
         }
 
-        // Normalize time: offset to start at 0, convert ms→s if needed
-        const maxRawSpan = parsedData[parsedData.length - 1].time - parsedData[0].time;
-        const timeScale = maxRawSpan > 7200 ? 0.001 : 1;
-        const t0 = parsedData[0].time;
-        for (const d of parsedData) d.time = (d.time - t0) * timeScale;
-
-        setData(parsedData);
+        const parsed = parseSheet(raw as unknown[][]);
+        if (parsed.length === 0) {
+          toast({ title: "Error", description: "Could not parse data. Check column names.", variant: "destructive" });
+          return;
+        }
+        setData(parsed);
       } catch (err) {
         console.error(err);
-        toast({ title: "Error", description: "Failed to parse file. Check the format.", variant: "destructive" });
+        toast({ title: "Error", description: "Failed to read file.", variant: "destructive" });
       }
     };
     reader.readAsBinaryString(file);
   }, [toast]);
 
+  // ── Analysis ──────────────────────────────────────────────────────────────
+
   const stats = useMemo(() => {
-    if (!data || data.length < 2) return null;
+    if (!data || data.length < 10) return null;
 
     const totalDuration = data[data.length - 1].time;
-    const sampleRate = data.length / totalDuration;
+    const sampleRate    = data.length / totalDuration; // Hz
 
-    // ---- Smooth signal (0.3 s window) ----
-    const windowSize = Math.max(3, Math.round(sampleRate * 0.3));
+    // Smooth with ~0.3 s window
+    const win = Math.max(3, Math.round(sampleRate * 0.3));
     const smoothed = data.map((d, i, arr) => {
-      const start = Math.max(0, i - Math.floor(windowSize / 2));
-      const end   = Math.min(arr.length, i + Math.floor(windowSize / 2) + 1);
-      const slice = arr.slice(start, end);
-      const s1magAvg = slice.reduce((s, v) => s + v.s1mag, 0) / slice.length;
-      const s2magAvg = slice.reduce((s, v) => s + v.s2mag, 0) / slice.length;
-      const combinedAvg = (s1magAvg + s2magAvg) / 2;
-      return { ...d, s1magAvg, s2magAvg, combinedAvg };
+      const s = Math.max(0, i - Math.floor(win/2));
+      const e = Math.min(arr.length, i + Math.floor(win/2) + 1);
+      const sl = arr.slice(s, e);
+      const s1a = sl.reduce((a, v) => a + v.s1mag, 0) / sl.length;
+      const s2a = sl.reduce((a, v) => a + v.s2mag, 0) / sl.length;
+      return { ...d, s1magAvg: s1a, s2magAvg: s2a, combinedAvg: (s1a + s2a) / 2 };
     });
 
-    // ---- Rest detection ----
-    // Use a longer rolling window (~3 s) to get local activity level
-    const activityWindowSize = Math.max(5, Math.round(sampleRate * 3));
-    const sessionMedian = median(smoothed.map(d => d.combinedAvg));
-    const restThreshold = sessionMedian * REST_THRESHOLD_FACTOR;
+    // ── Rest detection (3 s rolling window) ──
+    const actWin  = Math.max(5, Math.round(sampleRate * 3));
+    const sessMed = medianOf(smoothed.map(d => d.combinedAvg));
+    const restThr = sessMed * REST_FACTOR;
 
-    // Mark each sample as "rest" if its local average is below threshold
     const isRest = smoothed.map((_, i, arr) => {
-      const start = Math.max(0, i - Math.floor(activityWindowSize / 2));
-      const end   = Math.min(arr.length, i + Math.floor(activityWindowSize / 2) + 1);
-      const localMag = arr.slice(start, end).reduce((s, v) => s + v.combinedAvg, 0) / (end - start);
-      return localMag < restThreshold;
+      const s = Math.max(0, i - Math.floor(actWin/2));
+      const e = Math.min(arr.length, i + Math.floor(actWin/2) + 1);
+      const local = arr.slice(s, e).reduce((a, v) => a + v.combinedAvg, 0) / (e - s);
+      return local < restThr;
     });
 
-    // Convert per-sample rest flags into contiguous segments, then filter by min duration
-    const rawRestSegments: RestSegment[] = [];
+    const rawRest: RestSegment[] = [];
     let segStart: number | null = null;
     for (let i = 0; i < smoothed.length; i++) {
       if (isRest[i] && segStart === null) segStart = smoothed[i].time;
       if (!isRest[i] && segStart !== null) {
-        const dur = smoothed[i].time - segStart;
-        if (dur >= REST_MIN_DURATION) rawRestSegments.push({ start: segStart, end: smoothed[i].time });
+        if (smoothed[i].time - segStart >= REST_MIN_DURATION)
+          rawRest.push({ start: segStart, end: smoothed[i].time });
         segStart = null;
       }
     }
-    if (segStart !== null) {
-      const dur = smoothed[smoothed.length - 1].time - segStart;
-      if (dur >= REST_MIN_DURATION) rawRestSegments.push({ start: segStart, end: smoothed[smoothed.length - 1].time });
-    }
+    if (segStart !== null && smoothed[smoothed.length-1].time - segStart >= REST_MIN_DURATION)
+      rawRest.push({ start: segStart, end: smoothed[smoothed.length-1].time });
 
-    // Merge segments that are close together
     const restSegments: RestSegment[] = [];
-    for (const seg of rawRestSegments) {
-      if (restSegments.length > 0 && seg.start - restSegments[restSegments.length - 1].end < REST_MERGE_GAP) {
-        restSegments[restSegments.length - 1].end = seg.end;
-      } else {
-        restSegments.push({ ...seg });
-      }
+    for (const seg of rawRest) {
+      if (restSegments.length > 0 && seg.start - restSegments[restSegments.length-1].end < REST_MERGE_GAP)
+        restSegments[restSegments.length-1].end = seg.end;
+      else restSegments.push({ ...seg });
     }
 
-    const isInRest = (t: number) => restSegments.some(s => t >= s.start && t <= s.end);
-
-    const totalRestTime = restSegments.reduce((sum, s) => sum + (s.end - s.start), 0);
+    const inRest = (t: number) => restSegments.some(s => t >= s.start && t <= s.end);
+    const totalRestTime = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
     const totalActiveTime = totalDuration - totalRestTime;
 
-    // ---- Stroke detection (active periods only) ----
-    const mean = smoothed.reduce((s, d) => s + d.s1magAvg, 0) / smoothed.length;
-    const stdev = Math.sqrt(smoothed.reduce((s, d) => s + Math.pow(d.s1magAvg - mean, 2), 0) / smoothed.length);
-    const strokeThreshold = mean + 1.2 * stdev;
+    // ── Stroke detection ──
+    const mean  = smoothed.reduce((a, d) => a + d.s1magAvg, 0) / smoothed.length;
+    const stdev = Math.sqrt(smoothed.reduce((a, d) => a + (d.s1magAvg-mean)**2, 0) / smoothed.length);
+    const strokeThr = mean + 1.2 * stdev;
 
     const strokes: Stroke[] = [];
-    let lastStrokeTime = -999;
-    let strokeCount = 0;
+    let lastT = -999;
 
     for (let i = 1; i < smoothed.length - 1; i++) {
       const d = smoothed[i];
       if (
-        d.s1magAvg > strokeThreshold &&
-        d.s1magAvg > smoothed[i - 1].s1magAvg &&
-        d.s1magAvg > smoothed[i + 1].s1magAvg &&
-        d.time - lastStrokeTime > MIN_STROKE_GAP &&
-        !isInRest(d.time)
+        d.s1magAvg > strokeThr &&
+        d.s1magAvg > smoothed[i-1].s1magAvg &&
+        d.s1magAvg > smoothed[i+1].s1magAvg &&
+        d.time - lastT > MIN_STROKE_GAP &&
+        !inRest(d.time)
       ) {
-        strokeCount++;
-        const dur = lastStrokeTime < 0 ? 0 : d.time - lastStrokeTime;
+        const dur      = lastT < 0 ? 0 : d.time - lastT;
+        const instSpm  = dur > 0 ? 60 / dur : 0;
         const s1p = data[i].s1mag, s2p = data[i].s2mag;
         const sym = Math.max(s1p, s2p) === 0 ? 1 : Math.min(s1p, s2p) / Math.max(s1p, s2p);
         strokes.push({
-          strokeNumber: strokeCount,
-          time: d.time,
-          duration: dur,
-          peakForce: d.s1magAvg,
-          symmetry: sym,
+          strokeNumber: strokes.length + 1,
+          time: d.time, duration: dur, peakForce: d.s1magAvg,
+          symmetry: sym, instantSpm: instSpm,
         });
-        lastStrokeTime = d.time;
+        lastT = d.time;
       }
     }
 
-    const avgStrokeRate = totalActiveTime > 0 ? (strokeCount / (totalActiveTime / 60)) : 0;
+    const avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
 
-    // ---- Rolling stroke rate (60 s buckets) ----
+    // ── Instantaneous SPM chart (per-stroke) ──
+    // Rolling 5-stroke average for smoothness
+    const spmData: { time: number; instantSpm: number; rollingAvgSpm: number }[] = strokes
+      .slice(1) // first stroke has no previous → duration=0
+      .map((s, i, arr) => {
+        const window = arr.slice(Math.max(0, i-4), i+1);
+        const rollingAvgSpm = window.reduce((a, v) => a + v.instantSpm, 0) / window.length;
+        return { time: s.time, instantSpm: s.instantSpm, rollingAvgSpm };
+      });
+
+    // ── 60 s bucket SPM (for overview) ──
     const bucketSize = 60;
     const numBuckets = Math.ceil(totalDuration / bucketSize);
-    const strokeRateOverTime: { time: number; spm: number; active: number }[] = [];
+    const bucketSpm: { time: number; spm: number; isActive: number }[] = [];
     for (let b = 0; b < numBuckets; b++) {
-      const bs = b * bucketSize;
-      const be = bs + bucketSize;
-      // How many seconds of this bucket were active (not rest)?
+      const bs = b * bucketSize, be = bs + bucketSize;
       let activeSecs = bucketSize;
       for (const rs of restSegments) {
-        const overlapStart = Math.max(bs, rs.start);
-        const overlapEnd   = Math.min(be, rs.end);
-        if (overlapEnd > overlapStart) activeSecs -= (overlapEnd - overlapStart);
+        const ov = Math.min(be, rs.end) - Math.max(bs, rs.start);
+        if (ov > 0) activeSecs -= ov;
       }
-      const inBucket = strokes.filter(s => s.time >= bs && s.time < be).length;
-      strokeRateOverTime.push({
+      const inB = strokes.filter(s => s.time >= bs && s.time < be).length;
+      bucketSpm.push({
         time: bs + bucketSize / 2,
-        spm: activeSecs > 5 ? Math.round(inBucket / (activeSecs / 60)) : 0,
-        active: activeSecs > 5 ? 1 : 0,
+        spm: activeSecs > 5 ? Math.round(inB / (activeSecs / 60)) : 0,
+        isActive: activeSecs > 5 ? 1 : 0,
       });
     }
 
-    // ---- Sensor correlation ----
+    // ── Correlation ──
     const n = data.length;
-    let sum1 = 0, sum2 = 0, sum1Sq = 0, sum2Sq = 0, pSum = 0;
-    for (let i = 0; i < n; i++) {
-      const s1 = data[i].s1mag, s2 = data[i].s2mag;
-      sum1 += s1; sum2 += s2; sum1Sq += s1*s1; sum2Sq += s2*s2; pSum += s1*s2;
-    }
-    const num = pSum - (sum1 * sum2 / n);
-    const den = Math.sqrt((sum1Sq - sum1*sum1/n) * (sum2Sq - sum2*sum2/n));
-    const correlation = den === 0 ? 0 : Math.max(0, Math.min(1, num / den));
-    const maxAcc = Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag)));
+    let s1=0,s2=0,s1q=0,s2q=0,p=0;
+    for (const d of data) { s1+=d.s1mag; s2+=d.s2mag; s1q+=d.s1mag**2; s2q+=d.s2mag**2; p+=d.s1mag*d.s2mag; }
+    const cNum = p - s1*s2/n;
+    const cDen = Math.sqrt((s1q-s1**2/n)*(s2q-s2**2/n));
+    const correlation = cDen===0 ? 0 : Math.max(0, Math.min(1, cNum/cDen));
 
     return {
-      duration: totalDuration,
-      points: data.length,
-      sampleRate,
-      strokeCount,
-      avgStrokeRate,
+      duration: totalDuration, points: data.length, sampleRate,
+      strokeCount: strokes.length, avgStrokeRate,
       symmetryScore: correlation * 100,
-      peakAcceleration: maxAcc,
-      strokes,
-      strokeRateOverTime,
-      restSegments,
-      totalRestTime,
-      totalActiveTime,
+      peakAcceleration: Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag))),
+      strokes, spmData, bucketSpm,
+      restSegments, totalRestTime, totalActiveTime,
     };
   }, [data]);
 
@@ -330,7 +406,9 @@ export default function Analyzer() {
     return data.filter((_, i) => i % step === 0);
   }, [data]);
 
-  const reset = () => { setData(null); setFileName(null); };
+  const reset = () => { setData(null); setFileName(null); setDeviceLabels(["Sensor 1","Sensor 2"]); };
+
+  // ── Upload screen ──────────────────────────────────────────────────────────
 
   if (!data || !stats) {
     return (
@@ -340,12 +418,11 @@ export default function Analyzer() {
             <h1 className="text-3xl font-bold tracking-tight mb-2 text-primary">Rowing Analyzer</h1>
             <p className="text-muted-foreground">Upload accelerometer data to extract performance insights.</p>
           </div>
-
           <div
             data-testid="upload-dropzone"
             className={`border-2 border-dashed rounded-xl p-12 flex flex-col items-center justify-center text-center transition-colors
               ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
-            onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+            onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleFileUpload}
           >
@@ -355,20 +432,13 @@ export default function Analyzer() {
             <h3 className="text-lg font-semibold mb-1">Drag and drop file</h3>
             <p className="text-sm text-muted-foreground mb-2">Supports .xlsx and .xls formats</p>
             <p className="text-xs text-muted-foreground mb-6">
-              Expected columns: time, s1_x/y/z, s2_x/y/z (or similar naming)
+              Supports both interleaved (Boat/Oar rows) and columnar (s1/s2 column pairs) layouts.
             </p>
             <div className="relative">
-              <input
-                data-testid="input-file"
-                type="file"
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                accept=".xlsx,.xls"
-                onChange={handleFileUpload}
-              />
+              <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
               <Button data-testid="button-select-file">Select File</Button>
             </div>
           </div>
-
           <p className="text-xs text-muted-foreground text-center mt-4">
             All processing happens in your browser. No data is uploaded to any server.
           </p>
@@ -376,6 +446,10 @@ export default function Analyzer() {
       </div>
     );
   }
+
+  // ── Dashboard ─────────────────────────────────────────────────────────────
+
+  const [label1, label2] = deviceLabels;
 
   return (
     <div className="min-h-screen bg-background pb-12">
@@ -387,11 +461,7 @@ export default function Analyzer() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground hidden sm:block mr-2 truncate max-w-[200px]">{fileName}</span>
-            <CSVLink
-              data={stats.strokes}
-              filename={`${fileName?.replace(/\.[^/.]+$/, "") ?? "session"}-strokes.csv`}
-              data-testid="button-export-csv"
-            >
+            <CSVLink data={stats.strokes} filename={`${fileName?.replace(/\.[^/.]+$/, "") ?? "session"}-strokes.csv`} data-testid="button-export-csv">
               <Button variant="outline" size="sm" className="hidden sm:flex">
                 <FileDown className="h-4 w-4 mr-2" /> Export CSV
               </Button>
@@ -400,12 +470,8 @@ export default function Analyzer() {
               <RotateCcw className="h-4 w-4 mr-2" /> Reset
             </Button>
             <div className="w-px h-6 bg-border mx-1" />
-            <Button
-              data-testid="button-theme-toggle"
-              variant="ghost"
-              size="icon"
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-            >
+            <Button data-testid="button-theme-toggle" variant="ghost" size="icon"
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
               <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
               <Moon className="absolute h-[1.2rem] w-[1.2rem] rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
               <span className="sr-only">Toggle theme</span>
@@ -415,239 +481,198 @@ export default function Analyzer() {
       </header>
 
       <main className="container mx-auto px-4 pt-8 space-y-6">
+
         {/* KPIs */}
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3">
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Total</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-duration">
-                {formatDuration(stats.duration)}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Active</p>
-              <p className="text-xl font-bold mt-1 text-[hsl(var(--chart-3))]" data-testid="kpi-active-time">
-                {formatDuration(stats.totalActiveTime)}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Rest</p>
-              <p className="text-xl font-bold mt-1 text-muted-foreground" data-testid="kpi-rest-time">
-                {formatDuration(stats.totalRestTime)}
-              </p>
-              <p className="text-xs text-muted-foreground">{stats.restSegments.length} segments</p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Strokes</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-strokes">
-                {stats.strokeCount.toLocaleString()}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Rate</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-stroke-rate">
-                {stats.avgStrokeRate.toFixed(1)}<span className="text-sm font-medium"> spm</span>
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Symmetry</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-symmetry">
-                {stats.symmetryScore.toFixed(1)}%
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Peak</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-peak-accel">
-                {stats.peakAcceleration.toFixed(2)}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="col-span-1">
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Points</p>
-              <p className="text-xl font-bold mt-1 text-primary" data-testid="kpi-points">
-                {(stats.points / 1000).toFixed(0)}k
-              </p>
-            </CardContent>
-          </Card>
+        <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
+          {[
+            { label: "Total",    value: formatDuration(stats.duration),              color: "text-primary" },
+            { label: "Active",   value: formatDuration(stats.totalActiveTime),       color: "text-[hsl(var(--chart-3))]" },
+            { label: "Rest",     value: formatDuration(stats.totalRestTime),         color: "text-muted-foreground",
+              sub: `${stats.restSegments.length} segs` },
+            { label: "Strokes",  value: stats.strokeCount.toLocaleString(),          color: "text-primary" },
+            { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary" },
+            { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
+            { label: "Peak",     value: stats.peakAcceleration.toFixed(2),           color: "text-primary" },
+            { label: "Points",   value: `${(stats.points/1000).toFixed(0)}k`,        color: "text-primary" },
+          ].map(({ label, value, color, sub }) => (
+            <Card key={label} className="col-span-2 md:col-span-1">
+              <CardContent className="p-4">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
+                <p className={`text-lg font-bold mt-1 leading-tight ${color}`} data-testid={`kpi-${label.toLowerCase().replace(" ","-")}`}>{value}</p>
+                {sub && <p className="text-xs text-muted-foreground">{sub}</p>}
+              </CardContent>
+            </Card>
+          ))}
         </div>
 
-        {/* Rest segments info */}
         {stats.restSegments.length > 0 && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground bg-card border rounded-lg px-4 py-2.5">
-            <span className="inline-block w-3 h-3 rounded-sm bg-gray-300 dark:bg-gray-600 mr-1 shrink-0" />
+            <span className="inline-block w-3 h-3 rounded-sm bg-muted mr-1 shrink-0 border" />
             <span>
-              <strong>{stats.restSegments.length} rest / drill segment{stats.restSegments.length !== 1 ? "s" : ""}</strong> detected
-              ({formatDuration(stats.totalRestTime)} total) — shaded gray on charts. Strokes inside rest periods are excluded from the count and rate.
+              <strong>{stats.restSegments.length} rest/drill segment{stats.restSegments.length !== 1 ? "s" : ""}</strong> detected
+              ({formatDuration(stats.totalRestTime)} total) — shaded on all charts. Strokes inside rest windows are excluded.
             </span>
           </div>
         )}
 
-        {/* Stroke Rate Over Time */}
+        {/* ── STROKE RATE PER MINUTE — primary chart ── */}
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Stroke Rate Over Time</CardTitle>
+            <CardTitle className="text-base">Stroke Rate — Per Stroke (Instantaneous SPM)</CardTitle>
             <CardDescription>
-              Active-time strokes per minute in 60-second windows &mdash; rest periods shaded
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[220px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={stats.strokeRateOverTime}>
-                  <defs>
-                    <linearGradient id="colorSpm" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={CHART_COLORS.blue} stopOpacity={0.25} />
-                      <stop offset="95%" stopColor={CHART_COLORS.blue} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis
-                    dataKey="time"
-                    tickFormatter={formatTime}
-                    tick={{ fontSize: 12 }}
-                    stroke="hsl(var(--muted-foreground))"
-                    label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 12 }}
-                    stroke="hsl(var(--muted-foreground))"
-                    domain={[0, "auto"]}
-                    label={{ value: "spm", angle: -90, position: "insideLeft", offset: 10, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                  />
-                  <Tooltip
-                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 12 }}
-                    labelFormatter={(v) => `Time: ${formatTime(Number(v))}`}
-                    formatter={(v, name) => name === "spm" ? [`${v} spm`, "Stroke rate"] : [v, name]}
-                  />
-                  {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea
-                      key={i}
-                      x1={seg.start} x2={seg.end}
-                      fill="hsl(var(--muted))"
-                      fillOpacity={0.5}
-                      strokeOpacity={0}
-                    />
-                  ))}
-                  <ReferenceLine y={18} stroke={CHART_COLORS.green} strokeDasharray="4 4" strokeOpacity={0.6} />
-                  <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="4 4" strokeOpacity={0.6} />
-                  <Area
-                    type="monotone"
-                    dataKey="spm"
-                    name="spm"
-                    stroke={CHART_COLORS.blue}
-                    strokeWidth={2}
-                    fillOpacity={1}
-                    fill="url(#colorSpm)"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-            <p className="text-xs text-muted-foreground mt-2">
-              Dashed lines mark the 18–22 spm target band.
-              {stats.points > MAX_CHART_POINTS && ` Charts downsampled to ${MAX_CHART_POINTS.toLocaleString()} of ${stats.points.toLocaleString()} points.`}
-            </p>
-          </CardContent>
-        </Card>
-
-        {/* Magnitude Chart */}
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Force Magnitude Over Time</CardTitle>
-            <CardDescription>
-              Combined magnitude (&radic;(x&sup2;+y&sup2;+z&sup2;)) — rest periods shaded, stroke peaks as vertical lines
+              Each dot = one stroke. Blue line = 5-stroke rolling average. Dashed lines mark 18 and 22 spm.
+              Popups visible as spikes above the band.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="h-[300px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData}>
-                  <defs>
-                    <linearGradient id="colorS1" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={CHART_COLORS.blue}   stopOpacity={0.3} />
-                      <stop offset="95%" stopColor={CHART_COLORS.blue}   stopOpacity={0} />
-                    </linearGradient>
-                    <linearGradient id="colorS2" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={CHART_COLORS.orange} stopOpacity={0.3} />
-                      <stop offset="95%" stopColor={CHART_COLORS.orange} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
+                <ComposedChart data={stats.spmData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                   <XAxis
                     dataKey="time" type="number" domain={["dataMin", "dataMax"]}
-                    tickFormatter={formatTime} tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))"
+                    tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                   />
-                  <YAxis tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
+                  <YAxis
+                    tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    domain={[0, (dataMax: number) => Math.max(32, Math.ceil(dataMax / 2) * 2)]}
+                    label={{ value: "spm", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                  />
                   <Tooltip
-                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 12 }}
-                    labelFormatter={(v) => `Time: ${formatTime(Number(v))}`}
+                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                    formatter={(v: number, name: string) => [
+                      `${v.toFixed(1)} spm`,
+                      name === "instantSpm" ? "Stroke" : "5-stroke avg",
+                    ]}
                   />
+                  {stats.restSegments.map((seg, i) => (
+                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                  ))}
+                  <ReferenceLine y={18} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <ReferenceLine y={26} stroke={CHART_COLORS.red}    strokeDasharray="3 4" strokeOpacity={0.4} />
+                  <Scatter dataKey="instantSpm" name="instantSpm" fill={CHART_COLORS.blue} fillOpacity={0.35} isAnimationActive={false} />
+                  <Line
+                    dataKey="rollingAvgSpm" name="rollingAvgSpm"
+                    stroke={CHART_COLORS.blue} strokeWidth={2} dot={false}
+                    isAnimationActive={false} connectNulls
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 18 spm</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 22 spm</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-red-500 opacity-50" /> 26 spm (popup zone)</span>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* ── 60 s bucket SPM overview ── */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Stroke Rate — 60-Second Buckets</CardTitle>
+            <CardDescription>Average spm per minute of session — useful for spotting phase transitions</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-[200px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={stats.bucketSpm} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="time" tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                  />
+                  <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, "auto"]}
+                    label={{ value: "spm", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                  />
+                  <Tooltip
+                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                    labelFormatter={v => `~${formatTime(Number(v))}`}
+                    formatter={(v: number) => [`${v} spm`, "Avg rate"]}
+                  />
+                  {stats.restSegments.map((seg, i) => (
+                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                  ))}
+                  <ReferenceLine y={18} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <Bar dataKey="spm" fill={CHART_COLORS.blue} fillOpacity={0.6} isAnimationActive={false} radius={[2,2,0,0]} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* ── Force Magnitude ── */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Force Magnitude Over Time</CardTitle>
+            <CardDescription>
+              &radic;(x&sup2;+y&sup2;+z&sup2;) for {label1} and {label2} — rest periods shaded, stroke peaks as vertical lines
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-[280px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData}>
+                  <defs>
+                    <linearGradient id="gS1" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%"  stopColor={CHART_COLORS.blue}   stopOpacity={0.3}/>
+                      <stop offset="95%" stopColor={CHART_COLORS.blue}   stopOpacity={0}/>
+                    </linearGradient>
+                    <linearGradient id="gS2" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%"  stopColor={CHART_COLORS.orange} stopOpacity={0.3}/>
+                      <stop offset="95%" stopColor={CHART_COLORS.orange} stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                  <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                  <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
                   <Legend />
                   {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea
-                      key={i}
-                      x1={seg.start} x2={seg.end}
-                      fill="hsl(var(--muted))"
-                      fillOpacity={0.45}
-                      strokeOpacity={0}
-                      label={i === 0 ? { value: "rest", position: "insideTop", fontSize: 10, fill: "hsl(var(--muted-foreground))" } : undefined}
+                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0}
+                      label={i===0 ? { value:"rest", position:"insideTop", fontSize:9, fill:"hsl(var(--muted-foreground))" } : undefined}
                     />
                   ))}
                   {stats.strokes.map(s => (
-                    <ReferenceLine
-                      key={s.strokeNumber}
-                      x={s.time}
-                      stroke={CHART_COLORS.blue}
-                      strokeOpacity={0.2}
-                      strokeWidth={1}
-                    />
+                    <ReferenceLine key={s.strokeNumber} x={s.time} stroke={CHART_COLORS.blue} strokeOpacity={0.18} strokeWidth={1} />
                   ))}
-                  <Area type="monotone" dataKey="s1mag" name="Sensor 1" stroke={CHART_COLORS.blue}   fillOpacity={1} fill="url(#colorS1)" isAnimationActive={false} strokeWidth={1.5} />
-                  <Area type="monotone" dataKey="s2mag" name="Sensor 2" stroke={CHART_COLORS.orange} fillOpacity={1} fill="url(#colorS2)" isAnimationActive={false} strokeWidth={1.5} />
+                  <Area type="monotone" dataKey="s1mag" name={label1} stroke={CHART_COLORS.blue}   fill="url(#gS1)" fillOpacity={1} isAnimationActive={false} strokeWidth={1.5} />
+                  <Area type="monotone" dataKey="s2mag" name={label2} stroke={CHART_COLORS.orange} fill="url(#gS2)" fillOpacity={1} isAnimationActive={false} strokeWidth={1.5} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </CardContent>
         </Card>
 
-        {/* Raw axes */}
+        {/* ── Raw Axes ── */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {[
-            { label: "Sensor 1", keys: { x: "s1x", y: "s1y", z: "s1z" } },
-            { label: "Sensor 2", keys: { x: "s2x", y: "s2y", z: "s2z" } },
-          ].map(({ label, keys }) => (
+            { label: label1, xKey: "s1x", yKey: "s1y", zKey: "s1z" },
+            { label: label2, xKey: "s2x", yKey: "s2y", zKey: "s2z" },
+          ].map(({ label, xKey, yKey, zKey }) => (
             <Card key={label}>
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">{label} — Raw Axes</CardTitle>
+                <CardTitle className="text-base">{label} — Raw Axes (g)</CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="h-[250px] w-full">
+                <div className="h-[230px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={chartData}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                      <XAxis dataKey="time" type="number" domain={["dataMin", "dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
-                      <YAxis tick={{ fontSize: 12 }} stroke="hsl(var(--muted-foreground))" />
-                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 12 }} labelFormatter={(v) => `Time: ${formatTime(Number(v))}`} />
+                      <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                      <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
                       <Legend />
                       {stats.restSegments.map((seg, i) => (
-                        <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                        <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.35} strokeOpacity={0} />
                       ))}
-                      <Line type="monotone" dataKey={keys.x} name="X" stroke={CHART_COLORS.blue}   dot={false} isAnimationActive={false} strokeWidth={1.5} />
-                      <Line type="monotone" dataKey={keys.y} name="Y" stroke={CHART_COLORS.purple} dot={false} isAnimationActive={false} strokeWidth={1.5} />
-                      <Line type="monotone" dataKey={keys.z} name="Z" stroke={CHART_COLORS.green}  dot={false} isAnimationActive={false} strokeWidth={1.5} />
+                      <Line type="monotone" dataKey={xKey} name="X" stroke={CHART_COLORS.blue}   dot={false} isAnimationActive={false} strokeWidth={1.5} />
+                      <Line type="monotone" dataKey={yKey} name="Y" stroke={CHART_COLORS.purple} dot={false} isAnimationActive={false} strokeWidth={1.5} />
+                      <Line type="monotone" dataKey={zKey} name="Z" stroke={CHART_COLORS.green}  dot={false} isAnimationActive={false} strokeWidth={1.5} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
@@ -656,7 +681,7 @@ export default function Analyzer() {
           ))}
         </div>
 
-        {/* Strokes table + correlation */}
+        {/* ── Strokes table + Correlation ── */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2">
             <Card className="h-full">
@@ -667,47 +692,54 @@ export default function Analyzer() {
                     <CardDescription>{stats.strokeCount} active strokes — rest periods excluded</CardDescription>
                   </div>
                   <CSVLink data={stats.strokes} filename={`${fileName?.replace(/\.[^/.]+$/, "") ?? "session"}-strokes.csv`}>
-                    <Button variant="outline" size="sm">
-                      <FileDown className="h-3.5 w-3.5 mr-1.5" /> CSV
-                    </Button>
+                    <Button variant="outline" size="sm"><FileDown className="h-3.5 w-3.5 mr-1.5" /> CSV</Button>
                   </CSVLink>
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="rounded-md border h-[350px] overflow-auto">
+                <div className="rounded-md border h-[340px] overflow-auto">
                   <Table>
                     <TableHeader className="sticky top-0 bg-card z-10">
                       <TableRow>
-                        <TableHead className="w-[60px]">#</TableHead>
+                        <TableHead className="w-[56px]">#</TableHead>
                         <TableHead>Time</TableHead>
                         <TableHead>Duration</TableHead>
+                        <TableHead>Inst. SPM</TableHead>
                         <TableHead>Peak Force</TableHead>
                         <TableHead className="text-right">Symmetry</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {stats.strokes.map((stroke) => (
-                        <TableRow key={stroke.strokeNumber} data-testid={`row-stroke-${stroke.strokeNumber}`}>
-                          <TableCell className="font-medium text-muted-foreground">{stroke.strokeNumber}</TableCell>
-                          <TableCell>{formatTime(stroke.time)}</TableCell>
-                          <TableCell>{stroke.duration > 0 ? `${stroke.duration.toFixed(2)}s` : "—"}</TableCell>
-                          <TableCell>{stroke.peakForce.toFixed(3)}</TableCell>
+                      {stats.strokes.map(s => (
+                        <TableRow key={s.strokeNumber} data-testid={`row-stroke-${s.strokeNumber}`}>
+                          <TableCell className="font-medium text-muted-foreground">{s.strokeNumber}</TableCell>
+                          <TableCell>{formatTime(s.time)}</TableCell>
+                          <TableCell>{s.duration > 0 ? `${s.duration.toFixed(2)}s` : "—"}</TableCell>
+                          <TableCell>
+                            {s.instantSpm > 0 ? (
+                              <span className={`font-medium ${
+                                s.instantSpm > 24 ? "text-[hsl(var(--chart-4))]" :
+                                s.instantSpm >= 18 ? "text-primary" : "text-muted-foreground"
+                              }`}>
+                                {s.instantSpm.toFixed(1)}
+                              </span>
+                            ) : "—"}
+                          </TableCell>
+                          <TableCell>{s.peakForce.toFixed(3)}</TableCell>
                           <TableCell className="text-right">
                             <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                              stroke.symmetry >= 0.9
-                                ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400"
-                                : stroke.symmetry >= 0.7
-                                  ? "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400"
-                                  : "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400"
+                              s.symmetry >= 0.9 ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400" :
+                              s.symmetry >= 0.7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400" :
+                                                  "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400"
                             }`}>
-                              {(stroke.symmetry * 100).toFixed(1)}%
+                              {(s.symmetry * 100).toFixed(1)}%
                             </span>
                           </TableCell>
                         </TableRow>
                       ))}
                       {stats.strokes.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                          <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                             No strokes detected in active segments.
                           </TableCell>
                         </TableRow>
@@ -723,28 +755,19 @@ export default function Analyzer() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-base">Sensor Correlation</CardTitle>
-                <CardDescription>S1 vs S2 magnitude &mdash; {stats.symmetryScore.toFixed(1)}% correlated</CardDescription>
+                <CardDescription>{label1} vs {label2} magnitude — {stats.symmetryScore.toFixed(1)}%</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="h-[300px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <ScatterChart margin={{ top: 10, right: 10, bottom: 20, left: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                      <XAxis
-                        type="number" dataKey="s1mag" name="Sensor 1"
-                        tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
-                        label={{ value: "S1", position: "insideBottomRight", offset: -5, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                      />
-                      <YAxis
-                        type="number" dataKey="s2mag" name="Sensor 2"
-                        tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
-                        label={{ value: "S2", angle: -90, position: "insideLeft", offset: 10, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                      />
-                      <Tooltip
-                        cursor={{ strokeDasharray: "3 3" }}
-                        contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      />
-                      <Scatter name="Readings" data={scatterData} fill={CHART_COLORS.blue} fillOpacity={0.35} isAnimationActive={false} />
+                      <XAxis type="number" dataKey="s1mag" name={label1} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                        label={{ value: label1, position: "insideBottomRight", offset: -5, fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                      <YAxis type="number" dataKey="s2mag" name={label2} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                        label={{ value: label2, angle: -90, position: "insideLeft", offset: 10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                      <Tooltip cursor={{ strokeDasharray: "3 3" }} contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} />
+                      <Scatter name="Readings" data={scatterData} fill={CHART_COLORS.blue} fillOpacity={0.3} isAnimationActive={false} />
                     </ScatterChart>
                   </ResponsiveContainer>
                 </div>
@@ -755,6 +778,7 @@ export default function Analyzer() {
             </Card>
           </div>
         </div>
+
       </main>
     </div>
   );
