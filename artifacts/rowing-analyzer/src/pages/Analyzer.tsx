@@ -4,7 +4,7 @@ import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
@@ -36,6 +36,11 @@ interface Stroke {
 }
 
 interface RestSegment { start: number; end: number; }
+
+interface Insight {
+  type: "good" | "warning" | "info";
+  text: string;
+}
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -80,6 +85,25 @@ function medianOf(arr: number[]): number {
   const s = [...arr].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function meanOf(arr: number[]): number {
+  return arr.length === 0 ? 0 : arr.reduce((a, v) => a + v, 0) / arr.length;
+}
+
+function stdOf(arr: number[], m: number): number {
+  return arr.length === 0 ? 0 : Math.sqrt(arr.reduce((a, v) => a + (v - m) ** 2, 0) / arr.length);
+}
+
+function linReg(points: [number, number][]): { slope: number; intercept: number } {
+  const n = points.length;
+  if (n < 2) return { slope: 0, intercept: points[0]?.[1] ?? 0 };
+  const xm = points.reduce((a, [x]) => a + x, 0) / n;
+  const ym = points.reduce((a, [, y]) => a + y, 0) / n;
+  const num = points.reduce((a, [x, y]) => a + (x - xm) * (y - ym), 0);
+  const den = points.reduce((a, [x]) => a + (x - xm) ** 2, 0);
+  const slope = den === 0 ? 0 : num / den;
+  return { slope, intercept: ym - slope * xm };
 }
 
 /** Parse "T06:41:17.595" or "06:41:17.595" or "2024-01-01T06:41:17.595" → seconds */
@@ -220,7 +244,7 @@ export default function Analyzer() {
     setIsDragging(false);
     let file: File | null = null;
     if ("dataTransfer" in e) { if (e.dataTransfer.files?.length > 0) file = e.dataTransfer.files[0]; }
-    else if ("target" in e && e.target.files?.length > 0) file = e.target.files[0];
+    else if ("target" in e && (e.target as HTMLInputElement).files?.length) file = ((e.target as HTMLInputElement).files as FileList)[0];
     if (!file) return;
     setFileName(file.name);
 
@@ -389,6 +413,135 @@ export default function Analyzer() {
     const cDen = Math.sqrt((s1q-s1**2/n)*(s2q-s2**2/n));
     const correlation = cDen===0 ? 0 : Math.max(0, Math.min(1, cNum/cDen));
 
+    // ── Consistency & insight metrics ──
+    const activeSpmVals = strokes.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
+    const forceVals     = strokes.map(s => s.peakForce);
+    const symVals       = strokes.map(s => s.symmetry * 100);
+
+    const spmMean  = meanOf(activeSpmVals);
+    const spmStd   = stdOf(activeSpmVals, spmMean);
+    const spmCV    = spmMean > 0 ? (spmStd / spmMean) * 100 : 0;
+
+    const forceMean = meanOf(forceVals);
+    const forceStd  = stdOf(forceVals, forceMean);
+    const forceCV   = forceMean > 0 ? (forceStd / forceMean) * 100 : 0;
+
+    const avgSymmetry = meanOf(symVals);
+
+    // Force trend (fatigue): linear regression of peakForce over time
+    const forceReg = linReg(strokes.map(s => [s.time, s.peakForce] as [number, number]));
+    const forceAtStart = forceReg.intercept + forceReg.slope * (strokes[0]?.time ?? 0);
+    const forceAtEnd   = forceReg.intercept + forceReg.slope * (strokes[strokes.length - 1]?.time ?? 0);
+    const forceTrendPct = forceAtStart > 0 ? ((forceAtEnd - forceAtStart) / forceAtStart) * 100 : 0;
+
+    // Symmetry trend
+    const symReg = linReg(strokes.map(s => [s.time, s.symmetry * 100] as [number, number]));
+    const symAtStart = symReg.intercept + symReg.slope * (strokes[0]?.time ?? 0);
+    const symAtEnd   = symReg.intercept + symReg.slope * (strokes[strokes.length - 1]?.time ?? 0);
+    const symTrendPct = symAtStart > 0 ? symAtEnd - symAtStart : 0;
+
+    // Per-stroke force data (for chart + trend line)
+    const forceByStroke = strokes.map(s => ({
+      time: s.time,
+      strokeNumber: s.strokeNumber,
+      force: s.peakForce,
+      trend: forceReg.intercept + forceReg.slope * s.time,
+    }));
+
+    // Per-stroke symmetry data
+    const symByStroke = strokes.map(s => ({
+      time: s.time,
+      symmetry: s.symmetry * 100,
+      trend: symReg.intercept + symReg.slope * s.time,
+    }));
+
+    // Popup detection: a "popup" = 3+ consecutive strokes above 24 spm
+    let popupCount = 0, popupStrokeCount = 0;
+    let popupRun = 0;
+    for (const s of strokes) {
+      if (s.instantSpm > 24) { popupRun++; popupStrokeCount++; }
+      else {
+        if (popupRun >= 3) popupCount++;
+        popupRun = 0;
+      }
+    }
+    if (popupRun >= 3) popupCount++;
+
+    // SPM distribution
+    const SPM_BANDS = [
+      { band: "< 16",  min: 0,  max: 16 },
+      { band: "16–18", min: 16, max: 18 },
+      { band: "18–20", min: 18, max: 20 },
+      { band: "20–22", min: 20, max: 22 },
+      { band: "22–24", min: 22, max: 24 },
+      { band: "24–26", min: 24, max: 26 },
+      { band: "> 26",  min: 26, max: 999 },
+    ];
+    const spmDistribution = SPM_BANDS.map(b => ({
+      band: b.band,
+      count: activeSpmVals.filter(v => v >= b.min && v < b.max).length,
+      pct: activeSpmVals.length > 0
+        ? Math.round(activeSpmVals.filter(v => v >= b.min && v < b.max).length / activeSpmVals.length * 100)
+        : 0,
+      isTarget: b.min >= 18 && b.max <= 22,
+    }));
+
+    // Steady-state fraction (18–22 spm)
+    const steadyPct = activeSpmVals.length > 0
+      ? (activeSpmVals.filter(v => v >= 18 && v <= 22).length / activeSpmVals.length) * 100
+      : 0;
+
+    // ── Auto-generated insights ──
+    const insights: Insight[] = [];
+
+    // Rate consistency
+    if (spmCV < 8)
+      insights.push({ type: "good", text: `Excellent stroke rate consistency — CV of ${spmCV.toFixed(1)}% across ${activeSpmVals.length} strokes. Rhythm is very steady.` });
+    else if (spmCV < 15)
+      insights.push({ type: "info", text: `Moderate rate consistency — CV of ${spmCV.toFixed(1)}%. Some variance between strokes, but overall rhythm holds.` });
+    else
+      insights.push({ type: "warning", text: `High rate variability — CV of ${spmCV.toFixed(1)}%. Large swings between strokes suggest rhythm breaks down at times.` });
+
+    // Steady-state band
+    insights.push({ type: steadyPct >= 60 ? "good" : "info",
+      text: `${steadyPct.toFixed(0)}% of strokes landed in the 18–22 spm steady-state band.` });
+
+    // Force consistency
+    if (forceCV < 15)
+      insights.push({ type: "good", text: `Consistent power application — force CV of ${forceCV.toFixed(1)}%. Drive strength is repeatable stroke-to-stroke.` });
+    else if (forceCV < 28)
+      insights.push({ type: "info", text: `Moderate power variability — force CV of ${forceCV.toFixed(1)}%. Some strokes noticeably stronger or weaker than average.` });
+    else
+      insights.push({ type: "warning", text: `High force variability (CV ${forceCV.toFixed(1)}%) — power output is inconsistent. Check technique under fatigue.` });
+
+    // Fatigue
+    if (Math.abs(forceTrendPct) < 5)
+      insights.push({ type: "good", text: "Force output was stable across the full session — no significant fatigue trend detected." });
+    else if (forceTrendPct <= -15)
+      insights.push({ type: "warning", text: `Force declined ${Math.abs(forceTrendPct).toFixed(0)}% from start to finish — clear fatigue pattern. Consider shorter or lower-intensity pieces.` });
+    else if (forceTrendPct < 0)
+      insights.push({ type: "info", text: `Slight force decline of ${Math.abs(forceTrendPct).toFixed(0)}% over the session — mild fatigue or natural settling into rhythm.` });
+    else
+      insights.push({ type: "good", text: `Force increased ${forceTrendPct.toFixed(0)}% from start to end — good warm-up progression or late-session lift.` });
+
+    // Symmetry
+    if (avgSymmetry > 85)
+      insights.push({ type: "good", text: `Good boat/oar balance — average symmetry ${avgSymmetry.toFixed(1)}% across the session.` });
+    else if (avgSymmetry > 70)
+      insights.push({ type: "info", text: `Average symmetry ${avgSymmetry.toFixed(1)}% — some imbalance between boat and oar sensors. Check blade entry/exit timing.` });
+    else
+      insights.push({ type: "warning", text: `Low symmetry (${avgSymmetry.toFixed(1)}%) — significant imbalance detected. This may indicate asymmetric technique or a sensor placement issue.` });
+
+    // Symmetry trend
+    if (symTrendPct < -5)
+      insights.push({ type: "warning", text: `Symmetry deteriorated ${Math.abs(symTrendPct).toFixed(1)} percentage points over the session — technique may break down as fatigue sets in.` });
+    else if (symTrendPct > 5)
+      insights.push({ type: "good", text: `Symmetry improved ${symTrendPct.toFixed(1)} pp over the session — technique settled and balanced out nicely.` });
+
+    // Popups
+    if (popupCount > 0)
+      insights.push({ type: "info", text: `${popupCount} popup sequence${popupCount > 1 ? "s" : ""} detected (3+ consecutive strokes above 24 spm), totalling ~${popupStrokeCount} strokes.` });
+
     return {
       duration: totalDuration, points: data.length, sampleRate,
       strokeCount: strokes.length, avgStrokeRate,
@@ -396,6 +549,10 @@ export default function Analyzer() {
       peakAcceleration: Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag))),
       strokes, spmData, bucketSpm,
       restSegments, totalRestTime, totalActiveTime,
+      // consistency
+      spmCV, forceCV, avgSymmetry, forceTrendPct, symTrendPct,
+      forceByStroke, symByStroke, spmDistribution, steadyPct,
+      popupCount, insights,
     };
   }, [data]);
 
@@ -505,6 +662,75 @@ export default function Analyzer() {
           ))}
         </div>
 
+        {/* ── Consistency Score Cards ── */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {[
+            {
+              label: "Rate Consistency",
+              value: `${stats.spmCV.toFixed(1)}% CV`,
+              sub: stats.spmCV < 8 ? "Excellent" : stats.spmCV < 15 ? "Moderate" : "Variable",
+              color: stats.spmCV < 8 ? "text-green-600 dark:text-green-400" : stats.spmCV < 15 ? "text-orange-500" : "text-red-500",
+            },
+            {
+              label: "Force Consistency",
+              value: `${stats.forceCV.toFixed(1)}% CV`,
+              sub: stats.forceCV < 15 ? "Excellent" : stats.forceCV < 28 ? "Moderate" : "Variable",
+              color: stats.forceCV < 15 ? "text-green-600 dark:text-green-400" : stats.forceCV < 28 ? "text-orange-500" : "text-red-500",
+            },
+            {
+              label: "Avg Symmetry",
+              value: `${stats.avgSymmetry.toFixed(1)}%`,
+              sub: stats.avgSymmetry > 85 ? "Balanced" : stats.avgSymmetry > 70 ? "Slight imbalance" : "Imbalanced",
+              color: stats.avgSymmetry > 85 ? "text-green-600 dark:text-green-400" : stats.avgSymmetry > 70 ? "text-orange-500" : "text-red-500",
+            },
+            {
+              label: "Fatigue Trend",
+              value: `${stats.forceTrendPct > 0 ? "+" : ""}${stats.forceTrendPct.toFixed(1)}%`,
+              sub: Math.abs(stats.forceTrendPct) < 5 ? "Stable" : stats.forceTrendPct < 0 ? "Declining" : "Improving",
+              color: Math.abs(stats.forceTrendPct) < 5 ? "text-green-600 dark:text-green-400" : stats.forceTrendPct < -10 ? "text-red-500" : "text-orange-500",
+              icon: Math.abs(stats.forceTrendPct) < 5
+                ? <Minus className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
+                : stats.forceTrendPct < 0
+                  ? <TrendingDown className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
+                  : <TrendingUp className="h-4 w-4 inline-block mb-0.5 mr-0.5" />,
+            },
+          ].map(({ label, value, sub, color, icon }) => (
+            <Card key={label}>
+              <CardContent className="p-4">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
+                <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{icon}{value}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        {/* ── Insights Panel ── */}
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Session Insights</CardTitle>
+            <CardDescription>Auto-generated analysis based on stroke detection and force/rate metrics</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="space-y-2">
+              {stats.insights.map((ins, i) => (
+                <li key={i} className={`flex items-start gap-2.5 text-sm rounded-lg px-3 py-2.5 ${
+                  ins.type === "good"    ? "bg-green-50 dark:bg-green-950/30 text-green-800 dark:text-green-300" :
+                  ins.type === "warning" ? "bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-300" :
+                                          "bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300"
+                }`}>
+                  <span className="mt-0.5 shrink-0">
+                    {ins.type === "good"    ? <CheckCircle className="h-4 w-4" /> :
+                     ins.type === "warning" ? <AlertTriangle className="h-4 w-4" /> :
+                                             <Info className="h-4 w-4" />}
+                  </span>
+                  <span>{ins.text}</span>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+
         {stats.restSegments.length > 0 && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground bg-card border rounded-lg px-4 py-2.5">
             <span className="inline-block w-3 h-3 rounded-sm bg-muted mr-1 shrink-0 border" />
@@ -566,6 +792,135 @@ export default function Analyzer() {
               <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 18 spm</span>
               <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 22 spm</span>
               <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-red-500 opacity-50" /> 26 spm (popup zone)</span>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* ── Force Trend (Fatigue) + SPM Distribution ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Force Per Stroke — Fatigue Trend</CardTitle>
+              <CardDescription>
+                Peak force for each stroke. Orange line = linear trend.
+                {stats.forceTrendPct < -5 ? ` Declining ${Math.abs(stats.forceTrendPct).toFixed(0)}% over session.` :
+                 stats.forceTrendPct > 5  ? ` Rising ${stats.forceTrendPct.toFixed(0)}% — good progression.` :
+                                             " Stable output throughout."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={stats.forceByStroke} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis
+                      dataKey="time" type="number" domain={["dataMin","dataMax"]}
+                      tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "Force (g)", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                    <Tooltip
+                      contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      formatter={(v: number, name: string) => [v.toFixed(3), name === "force" ? "Peak force" : "Trend"]}
+                    />
+                    {stats.restSegments.map((seg, i) => (
+                      <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                    ))}
+                    <Scatter dataKey="force" name="force" fill={CHART_COLORS.blue} fillOpacity={0.3} isAnimationActive={false} />
+                    <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Stroke Rate Distribution</CardTitle>
+              <CardDescription>
+                How many strokes fell in each rate band. Target 18–22 spm highlighted.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={stats.spmDistribution} layout="vertical" margin={{ top: 5, right: 40, left: 10, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="hsl(var(--border))" />
+                    <XAxis type="number" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "Strokes", position: "insideBottomRight", offset: -5, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                    <YAxis type="category" dataKey="band" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" width={44} />
+                    <Tooltip
+                      contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      formatter={(v: number, _name: string, props) => [
+                        `${v} strokes (${props.payload.pct}%)`,
+                        "Count",
+                      ]}
+                    />
+                    <Bar dataKey="count" isAnimationActive={false} radius={[0,3,3,0]}
+                      label={{ position: "right", fontSize: 10, fill: "hsl(var(--muted-foreground))",
+                        formatter: (_v: unknown, entry: { payload?: { pct: number } }) => entry?.payload?.pct ? `${entry.payload.pct}%` : "" }}
+                      fill={CHART_COLORS.blue}
+                      fillOpacity={0.7}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+              <p className="text-xs text-muted-foreground text-center mt-1">
+                {stats.steadyPct.toFixed(0)}% of strokes in the 18–22 spm steady-state band
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* ── Symmetry Over Time ── */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Boat/Oar Symmetry Per Stroke</CardTitle>
+            <CardDescription>
+              Per-stroke balance between {label1} and {label2}. Orange trend line shows drift over session.
+              {stats.symTrendPct < -5 ? ` Symmetry declined ${Math.abs(stats.symTrendPct).toFixed(1)} pp — technique may deteriorate under fatigue.` :
+               stats.symTrendPct >  5 ? ` Symmetry improved ${stats.symTrendPct.toFixed(1)} pp over the session.` :
+                                         ""}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={stats.symByStroke} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="time" type="number" domain={["dataMin","dataMax"]}
+                    tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    domain={[0, 100]}
+                    label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                  />
+                  <Tooltip
+                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                    formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]}
+                  />
+                  {stats.restSegments.map((seg, i) => (
+                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                  ))}
+                  <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
+                  <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.5} />
+                  <Scatter dataKey="symmetry" name="symmetry" fill={CHART_COLORS.purple} fillOpacity={0.3} isAnimationActive={false} />
+                  <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 85% (good)</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 70% (threshold)</span>
             </div>
           </CardContent>
         </Card>
