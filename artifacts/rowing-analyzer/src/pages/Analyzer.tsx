@@ -370,6 +370,8 @@ interface SessionRecord {
   deviceLabels: [string, string];
   boatConfig: BoatConfig;
   fitMeta?: FitMeta;
+  /** True when this record was loaded from the account (summary only — no raw data). */
+  fromAccount?: boolean;
   summary: {
     duration: number;
     strokeCount: number;
@@ -1040,6 +1042,28 @@ export default function Analyzer() {
       } else {
         setTeamSessions([]);
       }
+      // Hydrate the sessions list with saved summaries for any session not already
+      // loaded in this browser tab (i.e. on page refresh the list refills).
+      if (saved.length > 0) {
+        setSessions(prev => {
+          const existingIds = new Set(prev.map(s => s.id));
+          const fromAccount: SessionRecord[] = saved
+            .filter(s => !existingIds.has(s.id))
+            .reverse() // newest first (DB returns oldest-first)
+            .map(s => ({
+              id: s.id,
+              fileName: s.fileName,
+              description: s.description ?? "",
+              data: [],
+              deviceLabels: ["Sensor 1", "Sensor 2"] as [string, string],
+              boatConfig: (s.boatConfig as BoatConfig) ?? DEFAULT_BOAT_CONFIG,
+              fromAccount: true,
+              summary: s.summary,
+            }));
+          // Put account sessions before any locally-uploaded ones in this tab
+          return [...fromAccount, ...prev];
+        });
+      }
     } catch { /* non-critical */ }
   }, [isSignedIn]);
 
@@ -1450,9 +1474,12 @@ export default function Analyzer() {
     );
 
     // ── Session card ──────────────────────────────────────────────────────────
-    const SessionCard = ({ s }: { s: SessionRecord }) => (
-      <Card className="cursor-pointer hover:border-primary/60 transition-colors group"
-        onClick={() => { setActiveSessionId(s.id); setActiveTab("workouts"); }}>
+    const SessionCard = ({ s }: { s: SessionRecord }) => {
+      const isSummaryOnly = s.fromAccount && s.data.length === 0;
+      return (
+      <Card
+        className={`transition-colors group ${isSummaryOnly ? "cursor-default opacity-80 hover:border-border" : "cursor-pointer hover:border-primary/60"}`}
+        onClick={() => { if (!isSummaryOnly) { setActiveSessionId(s.id); setActiveTab("workouts"); } }}>
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between gap-2">
             <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
@@ -1488,18 +1515,41 @@ export default function Analyzer() {
           </div>
           <div className="mt-3 pt-3 border-t flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
-              {s.fitMeta && (
-                <span className="flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium">
-                  <Watch className="h-3 w-3" />
-                  {[s.fitMeta.hasHeartRate && "HR", s.fitMeta.hasGps && "GPS"].filter(Boolean).join(" · ")}
+              {isSummaryOnly ? (
+                <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
+                  <CloudCheck className="h-3 w-3" /> Saved to account
                 </span>
+              ) : (
+                <>
+                  {s.fitMeta && (
+                    <span className="flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium">
+                      <Watch className="h-3 w-3" />
+                      {[s.fitMeta.hasHeartRate && "HR", s.fitMeta.hasGps && "GPS"].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                </>
               )}
             </div>
-            <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
+            {isSummaryOnly ? (
+              <label className="relative flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer" onClick={ev => ev.stopPropagation()}>
+                <input type="file" accept=".xlsx,.xls,.csv,.fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  onChange={ev => {
+                    const f = ev.target.files?.[0];
+                    if (!f) return;
+                    ev.target.value = "";
+                    // Remove the summary-only placeholder then trigger upload
+                    setSessions(prev => prev.filter(x => x.id !== s.id));
+                    setActiveTab("upload");
+                    toast({ title: "Re-uploading", description: `Drop ${f.name} or use the Upload tab to re-analyse.` });
+                  }} />
+                <UploadCloud className="h-3.5 w-3.5" /> Re-upload to analyse
+              </label>
+            ) : (
+              <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
+            )}
           </div>
-          {/* Attach Garmin row */}
-          {!s.fitMeta && (
+          {/* Attach Garmin row — only for sessions with raw data loaded */}
+          {!isSummaryOnly && !s.fitMeta && (
             <div className="mt-2" onClick={ev => ev.stopPropagation()}>
               <label className="relative flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer w-fit">
                 <input type="file" accept=".fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
@@ -1540,6 +1590,7 @@ export default function Analyzer() {
         </CardContent>
       </Card>
     );
+    };
 
     // ── Tab content definitions ───────────────────────────────────────────────
 
