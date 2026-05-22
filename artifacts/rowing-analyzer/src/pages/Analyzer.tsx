@@ -229,15 +229,45 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
   return parsed;
 }
 
+// ─── Session Record ──────────────────────────────────────────────────────────
+
+interface SessionRecord {
+  id: string;
+  fileName: string;
+  data: DataPoint[];
+  deviceLabels: [string, string];
+  summary: {
+    duration: number;
+    strokeCount: number;
+    avgRate: number;
+  };
+}
+
+// Quick summary for overview cards (lightweight stroke count, no full analysis)
+function quickSummary(data: DataPoint[]): SessionRecord["summary"] {
+  if (data.length < 10) return { duration: 0, strokeCount: 0, avgRate: 0 };
+  const totalDuration = data[data.length - 1].time;
+  const mags = data.map(d => d.s1mag);
+  const mean = mags.reduce((a, v) => a + v, 0) / mags.length;
+  const std  = Math.sqrt(mags.reduce((a, v) => a + (v - mean) ** 2, 0) / mags.length);
+  const thr  = mean + 1.2 * std;
+  let strokes = 0, lastT = -999;
+  for (let i = 1; i < data.length - 1; i++) {
+    if (data[i].s1mag > thr && data[i].s1mag > data[i-1].s1mag && data[i].s1mag > data[i+1].s1mag && data[i].time - lastT > 1.5) {
+      strokes++; lastT = data[i].time;
+    }
+  }
+  return { duration: totalDuration, strokeCount: strokes, avgRate: totalDuration > 0 ? strokes / (totalDuration / 60) : 0 };
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function Analyzer() {
-  const [isDragging, setIsDragging]   = useState(false);
-  const [data, setData]               = useState<DataPoint[] | null>(null);
-  const [fileName, setFileName]       = useState<string | null>(null);
-  const [deviceLabels, setDeviceLabels] = useState<[string,string]>(["Sensor 1","Sensor 2"]);
-  const { toast }                     = useToast();
-  const { theme, setTheme }           = useTheme();
+  const [isDragging, setIsDragging]           = useState(false);
+  const [sessions, setSessions]               = useState<SessionRecord[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const { toast }                             = useToast();
+  const { theme, setTheme }                   = useTheme();
 
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -246,7 +276,6 @@ export default function Analyzer() {
     if ("dataTransfer" in e) { if (e.dataTransfer.files?.length > 0) file = e.dataTransfer.files[0]; }
     else if ("target" in e && (e.target as HTMLInputElement).files?.length) file = ((e.target as HTMLInputElement).files as FileList)[0];
     if (!file) return;
-    setFileName(file.name);
 
     const reader = new FileReader();
     reader.onload = (evt) => {
@@ -265,14 +294,13 @@ export default function Analyzer() {
         // Detect device labels for interleaved format
         const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
         const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+        let detectedLabels: [string, string] = ["Sensor 1", "Sensor 2"];
         if (deviceColIdx !== -1) {
           const rows = raw.slice(1) as unknown[][];
           const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
           const d1 = names.find(n => /boat/i.test(n)) ?? names[0] ?? "Sensor 1";
           const d2 = names.find(n => /oar/i.test(n))  ?? names[1] ?? "Sensor 2";
-          setDeviceLabels([d1, d2]);
-        } else {
-          setDeviceLabels(["Sensor 1", "Sensor 2"]);
+          detectedLabels = [d1, d2];
         }
 
         const parsed = parseSheet(raw as unknown[][]);
@@ -280,7 +308,17 @@ export default function Analyzer() {
           toast({ title: "Error", description: "Could not parse data. Check column names.", variant: "destructive" });
           return;
         }
-        setData(parsed);
+
+        const newSession: SessionRecord = {
+          id: crypto.randomUUID(),
+          fileName: file!.name,
+          data: parsed,
+          deviceLabels: detectedLabels,
+          summary: quickSummary(parsed),
+        };
+        setSessions(prev => [...prev, newSession]);
+        setActiveSessionId(newSession.id);
+        toast({ title: "Session loaded", description: `${newSession.fileName} — ${(parsed.length / 1000).toFixed(0)}k data points` });
       } catch (err) {
         console.error(err);
         toast({ title: "Error", description: "Failed to read file.", variant: "destructive" });
@@ -288,6 +326,16 @@ export default function Analyzer() {
     };
     reader.readAsBinaryString(file);
   }, [toast]);
+
+  // ── Derive active session ─────────────────────────────────────────────────
+
+  const activeSession = useMemo(() =>
+    sessions.find(s => s.id === activeSessionId) ?? null,
+  [sessions, activeSessionId]);
+
+  const data          = activeSession?.data ?? null;
+  const fileName      = activeSession?.fileName ?? null;
+  const deviceLabels  = activeSession?.deviceLabels ?? (["Sensor 1", "Sensor 2"] as [string, string]);
 
   // ── Analysis ──────────────────────────────────────────────────────────────
 
@@ -638,43 +686,166 @@ export default function Analyzer() {
     return data.filter((_, i) => i % step === 0);
   }, [data]);
 
-  const reset = () => { setData(null); setFileName(null); setDeviceLabels(["Sensor 1","Sensor 2"]); };
+  const removeSession = (id: string) => {
+    setSessions(prev => prev.filter(s => s.id !== id));
+    if (activeSessionId === id) setActiveSessionId(null);
+  };
 
-  // ── Upload screen ──────────────────────────────────────────────────────────
+  // ── Upload / Sessions overview ─────────────────────────────────────────────
 
-  if (!data || !stats) {
-    return (
-      <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
-        <div className="max-w-md w-full">
-          <div className="text-center mb-8">
-            <h1 className="text-3xl font-bold tracking-tight mb-2 text-primary">Rowing Analyzer</h1>
-            <p className="text-muted-foreground">Upload accelerometer data to extract performance insights.</p>
-          </div>
-          <div
-            data-testid="upload-dropzone"
-            className={`border-2 border-dashed rounded-xl p-12 flex flex-col items-center justify-center text-center transition-colors
-              ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
-            onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleFileUpload}
-          >
-            <div className="h-16 w-16 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-4">
-              <UploadCloud className="h-8 w-8" />
-            </div>
-            <h3 className="text-lg font-semibold mb-1">Drag and drop file</h3>
-            <p className="text-sm text-muted-foreground mb-2">Supports .xlsx and .xls formats</p>
-            <p className="text-xs text-muted-foreground mb-6">
-              Supports both interleaved (Boat/Oar rows) and columnar (s1/s2 column pairs) layouts.
-            </p>
-            <div className="relative">
-              <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
-              <Button data-testid="button-select-file">Select File</Button>
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground text-center mt-4">
-            All processing happens in your browser. No data is uploaded to any server.
-          </p>
+  if (!activeSessionId || !data || !stats) {
+    // DropZone sub-component (reused in both empty and sessions-list states)
+    const DropZone = (
+      <div
+        data-testid="upload-dropzone"
+        className={`border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center text-center transition-colors
+          ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
+        onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={handleFileUpload}
+      >
+        <div className="h-12 w-12 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-3">
+          <UploadCloud className="h-6 w-6" />
         </div>
+        <h3 className="text-base font-semibold mb-1">Drag and drop file</h3>
+        <p className="text-sm text-muted-foreground mb-4">Supports .xlsx and .xls — interleaved (Boat/Oar) or columnar (s1/s2) layouts</p>
+        <div className="relative">
+          <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
+          <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
+        </div>
+      </div>
+    );
+
+    if (sessions.length === 0) {
+      return (
+        <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
+          <div className="max-w-md w-full">
+            <div className="text-center mb-8">
+              <div className="flex items-center justify-center gap-2 mb-3">
+                <Activity className="text-primary h-7 w-7" />
+                <h1 className="text-3xl font-bold tracking-tight text-primary">Rowing Analyzer</h1>
+              </div>
+              <p className="text-muted-foreground">Upload accelerometer session files to analyse and compare your rowing.</p>
+            </div>
+            {DropZone}
+            <p className="text-xs text-muted-foreground text-center mt-4">All processing happens in your browser. No data leaves your device.</p>
+          </div>
+        </div>
+      );
+    }
+
+    // Sessions overview page
+    return (
+      <div className="min-h-screen bg-background pb-12">
+        <header className="border-b bg-card">
+          <div className="container mx-auto px-4 h-16 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Activity className="text-primary h-5 w-5" />
+              <h1 className="font-semibold text-lg">Rowing Analyzer</h1>
+            </div>
+            <Button data-testid="button-theme-toggle" variant="ghost" size="icon"
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
+              <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+              <Moon className="absolute h-[1.2rem] w-[1.2rem] rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+              <span className="sr-only">Toggle theme</span>
+            </Button>
+          </div>
+        </header>
+
+        <main className="container mx-auto px-4 pt-8 space-y-8">
+          {/* Session cards */}
+          <div>
+            <h2 className="text-lg font-semibold mb-4">Sessions ({sessions.length})</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {sessions.map(s => (
+                <Card key={s.id} className="cursor-pointer hover:border-primary/60 transition-colors group"
+                  onClick={() => setActiveSessionId(s.id)}>
+                  <CardHeader className="pb-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
+                        {s.fileName.replace(/\.[^/.]+$/, "")}
+                      </CardTitle>
+                      <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
+                        onClick={ev => { ev.stopPropagation(); removeSession(s.id); }}>
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <CardDescription className="text-xs">{s.deviceLabels[0]} / {s.deviceLabels[1]}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="grid grid-cols-3 gap-2 text-center mt-2">
+                      <div>
+                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Duration</p>
+                        <p className="font-bold text-primary text-sm mt-0.5">{formatDuration(s.summary.duration)}</p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Strokes</p>
+                        <p className="font-bold text-primary text-sm mt-0.5">{s.summary.strokeCount.toLocaleString()}</p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Avg Rate</p>
+                        <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-3 border-t flex items-center justify-between">
+                      <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
+                      <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+              {/* Add session card */}
+              <div className={`rounded-lg border-2 border-dashed p-4 ${isDragging ? "border-primary bg-primary/5" : "border-border"} transition-colors`}
+                onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleFileUpload}>
+                <div className="h-full flex flex-col items-center justify-center text-center py-4 gap-2">
+                  <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center">
+                    <UploadCloud className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <p className="text-sm font-medium text-muted-foreground">Add another session</p>
+                  <div className="relative mt-1">
+                    <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
+                    <Button variant="outline" size="sm">Select File</Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Cross-session comparison table */}
+          {sessions.length >= 2 && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Session Comparison</CardTitle>
+                <CardDescription>Key metrics across all uploaded sessions. Click a row to open that session.</CardDescription>
+              </CardHeader>
+              <CardContent className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
+                      <th className="text-left py-2 pr-4 font-medium">Session</th>
+                      <th className="text-center py-2 px-3 font-medium">Duration</th>
+                      <th className="text-center py-2 px-3 font-medium">Strokes</th>
+                      <th className="text-right py-2 px-3 font-medium">Avg Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.map(s => (
+                      <tr key={s.id} className="border-b border-border/50 hover:bg-muted/30 cursor-pointer transition-colors"
+                        onClick={() => setActiveSessionId(s.id)}>
+                        <td className="py-2.5 pr-4 font-medium truncate max-w-[200px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
+                        <td className="text-center py-2.5 px-3 text-muted-foreground">{formatDuration(s.summary.duration)}</td>
+                        <td className="text-center py-2.5 px-3">{s.summary.strokeCount.toLocaleString()}</td>
+                        <td className="text-right py-2.5 px-3 font-medium text-primary">{s.summary.avgRate.toFixed(1)} spm</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </CardContent>
+            </Card>
+          )}
+        </main>
       </div>
     );
   }
@@ -687,19 +858,27 @@ export default function Analyzer() {
     <div className="min-h-screen bg-background pb-12">
       <header className="border-b bg-card">
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Activity className="text-primary h-5 w-5" />
-            <h1 className="font-semibold text-lg">Rowing Analyzer</h1>
+          <div className="flex items-center gap-2 min-w-0">
+            <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={() => setActiveSessionId(null)}>
+              ← Sessions
+            </Button>
+            <div className="w-px h-5 bg-border shrink-0" />
+            <Activity className="text-primary h-4 w-4 shrink-0" />
+            <span className="font-medium text-sm truncate hidden sm:block max-w-[200px]" title={fileName ?? ""}>{fileName?.replace(/\.[^/.]+$/, "") ?? "Session"}</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground hidden sm:block mr-2 truncate max-w-[200px]">{fileName}</span>
+            <div className="relative hidden sm:block">
+              <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
+              <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Add Session</Button>
+            </div>
             <CSVLink data={stats.strokes} filename={`${fileName?.replace(/\.[^/.]+$/, "") ?? "session"}-strokes.csv`} data-testid="button-export-csv">
               <Button variant="outline" size="sm" className="hidden sm:flex">
                 <FileDown className="h-4 w-4 mr-2" /> Export CSV
               </Button>
             </CSVLink>
-            <Button variant="ghost" size="sm" onClick={reset} data-testid="button-reset">
-              <RotateCcw className="h-4 w-4 mr-2" /> Reset
+            <Button variant="ghost" size="sm" onClick={() => removeSession(activeSessionId!)} data-testid="button-reset">
+              <RotateCcw className="h-4 w-4" />
             </Button>
             <div className="w-px h-6 bg-border mx-1" />
             <Button data-testid="button-theme-toggle" variant="ghost" size="icon"
