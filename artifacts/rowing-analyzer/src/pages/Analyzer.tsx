@@ -242,11 +242,21 @@ type BoatClass = "1x" | "2x" | "2-" | "2+" | "4-" | "4+" | "4x" | "8+";
 type RowingSide = "port" | "starboard" | "sculling";
 type ScullingOar = "port" | "starboard";
 
+type SpeedSource = "none" | "gps" | "impeller";
+type WeightUnit  = "kg" | "lbs";
+
 interface BoatConfig {
   boatClass: BoatClass;
-  seatNumber: number;       // 1 = stroke (stern), N = bow
+  seatNumber: number;         // 1 = stroke (stern), N = bow
   side: RowingSide;
-  scullingOar?: ScullingOar; // which oar the accelerometer is on (sculling only)
+  scullingOar?: ScullingOar;  // which oar the accelerometer is on (sculling only)
+  // Speed measurement
+  speedSource: SpeedSource;
+  impellerNumber?: number;    // NK SpeedCoach impeller calibration constant
+  // Weights (for drag / drift calculation)
+  weightUnit: WeightUnit;
+  boatWeight?: number;        // hull weight in selected unit
+  rowerWeight?: number;       // athlete (or total crew) weight in selected unit
 }
 
 const BOAT_CLASSES: { value: BoatClass; label: string; seats: number; forcedSide?: RowingSide }[] = [
@@ -271,6 +281,8 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   seatNumber: 1,
   side: "sculling",
   scullingOar: "port",
+  speedSource: "none",
+  weightUnit: "kg",
 };
 
 function boatConfigLabel(cfg: BoatConfig): string {
@@ -280,7 +292,21 @@ function boatConfigLabel(cfg: BoatConfig): string {
   const sideLabel = cfg.side === "sculling"
     ? `Sculling — ${cfg.scullingOar === "port" ? "Port (left)" : "Starboard (right)"} oar sensor`
     : cfg.side === "port" ? "Port blade" : "Starboard blade";
-  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}`;
+  const speedLabel = cfg.speedSource === "gps" ? " · GPS speed"
+    : cfg.speedSource === "impeller" ? ` · Impeller #${cfg.impellerNumber ?? "?"}`
+    : "";
+  const wt = cfg.weightUnit;
+  const weightLabel = (cfg.boatWeight || cfg.rowerWeight)
+    ? ` · ${cfg.boatWeight ?? "?"}${wt} boat + ${cfg.rowerWeight ?? "?"}${wt} rower`
+    : "";
+  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}${speedLabel}${weightLabel}`;
+}
+
+/** Total system mass in kg (for drift / drag calculations) */
+function systemMassKg(cfg: BoatConfig): number | null {
+  if (!cfg.boatWeight || !cfg.rowerWeight) return null;
+  const factor = cfg.weightUnit === "lbs" ? 0.453592 : 1;
+  return (cfg.boatWeight + cfg.rowerWeight) * factor;
 }
 
 interface SessionRecord {
@@ -951,6 +977,106 @@ export default function Analyzer() {
             </div>
           )}
         </div>
+
+        {/* ── Speed Coach ─────────────────────────────────────────────────── */}
+        <div className="border-t pt-4 space-y-3">
+          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Speed measurement</p>
+          <div className="flex gap-2 flex-wrap">
+            {([
+              { value: "none",     label: "None" },
+              { value: "gps",      label: "GPS" },
+              { value: "impeller", label: "Impeller" },
+            ] as { value: SpeedSource; label: string }[]).map(opt => (
+              <button key={opt.value}
+                onClick={() => setBoatConfig(prev => ({ ...prev, speedSource: opt.value }))}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  boatConfig.speedSource === opt.value
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background border-border text-foreground hover:border-primary/60"
+                }`}>
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {boatConfig.speedSource === "impeller" && (
+            <div className="flex items-center gap-3">
+              <label className="text-xs text-muted-foreground whitespace-nowrap">Impeller number</label>
+              <input
+                type="number"
+                min={0}
+                max={9999}
+                placeholder="e.g. 530"
+                value={boatConfig.impellerNumber ?? ""}
+                onChange={e => setBoatConfig(prev => ({ ...prev, impellerNumber: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                className="w-28 text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+              <span className="text-xs text-muted-foreground">NK SpeedCoach calibration constant</span>
+            </div>
+          )}
+        </div>
+
+        {/* ── Weights ─────────────────────────────────────────────────────── */}
+        <div className="border-t pt-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Weights (for drift calculation)</p>
+            <div className="flex rounded-lg border border-border overflow-hidden">
+              {(["kg", "lbs"] as WeightUnit[]).map(u => (
+                <button key={u}
+                  onClick={() => setBoatConfig(prev => ({ ...prev, weightUnit: u }))}
+                  className={`px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    boatConfig.weightUnit === u
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-background text-muted-foreground hover:bg-muted"
+                  }`}>
+                  {u}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-4">
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-muted-foreground whitespace-nowrap">Boat weight</label>
+              <div className="relative">
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 14"
+                  value={boatConfig.boatWeight ?? ""}
+                  onChange={e => setBoatConfig(prev => ({ ...prev, boatWeight: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                  className="w-24 text-sm border border-border rounded-lg px-3 py-1.5 pr-8 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">{boatConfig.weightUnit}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-muted-foreground whitespace-nowrap">
+                {activeBCInfo.seats > 1 ? "Crew weight" : "Rower weight"}
+              </label>
+              <div className="relative">
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 80"
+                  value={boatConfig.rowerWeight ?? ""}
+                  onChange={e => setBoatConfig(prev => ({ ...prev, rowerWeight: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                  className="w-24 text-sm border border-border rounded-lg px-3 py-1.5 pr-8 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">{boatConfig.weightUnit}</span>
+              </div>
+            </div>
+            {(boatConfig.boatWeight || boatConfig.rowerWeight) && (
+              <div className="flex items-center text-xs text-muted-foreground gap-1 self-center">
+                <span>Total system mass:</span>
+                <span className="font-semibold text-foreground">
+                  {systemMassKg(boatConfig) !== null
+                    ? `${systemMassKg(boatConfig)!.toFixed(1)} kg`
+                    : `${(boatConfig.boatWeight ?? 0) + (boatConfig.rowerWeight ?? 0)} ${boatConfig.weightUnit}`}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
         <p className="text-xs text-muted-foreground border-t pt-3">
           <span className="font-medium text-foreground">{boatConfigLabel(boatConfig)}</span>
         </p>
