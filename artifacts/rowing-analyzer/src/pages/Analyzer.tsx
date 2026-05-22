@@ -320,6 +320,7 @@ export default function Analyzer() {
   const [sessions, setSessions]               = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
+  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends">("upload");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
 
@@ -880,90 +881,69 @@ export default function Analyzer() {
   // ── Upload / Sessions overview ─────────────────────────────────────────────
 
   if (!activeSessionId || !data || !stats) {
-    // ── Boat config panel (shared across both upload screens) ──
+
+    // ── Shared sub-components ─────────────────────────────────────────────────
+
     const BoatConfigPanel = (
       <div className="bg-card border rounded-xl p-5 space-y-4">
         <p className="text-sm font-semibold text-foreground">Boat Setup</p>
-
-        {/* Boat class */}
         <div>
           <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Boat class</p>
           <div className="flex flex-wrap gap-1.5">
             {BOAT_CLASSES.map(bc => (
-              <button
-                key={bc.value}
-                onClick={() => updateBoatClass(bc.value)}
+              <button key={bc.value} onClick={() => updateBoatClass(bc.value)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                   boatConfig.boatClass === bc.value
                     ? "bg-primary text-primary-foreground border-primary"
                     : "bg-background border-border text-foreground hover:border-primary/60"
-                }`}
-              >
+                }`}>
                 <span className="font-mono">{bc.value}</span>
                 <span className="ml-1.5 text-[10px] opacity-70">{bc.label}</span>
               </button>
             ))}
           </div>
         </div>
-
         <div className="flex flex-wrap gap-6">
-          {/* Seat number */}
           {activeBCInfo.seats > 1 && (
             <div>
               <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Seat</p>
-              <select
-                value={boatConfig.seatNumber}
+              <select value={boatConfig.seatNumber}
                 onChange={e => setBoatConfig(prev => ({ ...prev, seatNumber: Number(e.target.value) }))}
-                className="text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-              >
+                className="text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40">
                 {SEAT_NAMES(activeBCInfo.seats).map(s => (
                   <option key={s.value} value={s.value}>{s.label}</option>
                 ))}
               </select>
             </div>
           )}
-
-          {/* Side — sweep boats only */}
           {!isScullOnly && (
             <div>
               <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Blade side</p>
               <div className="flex gap-2">
                 {(["port", "starboard"] as RowingSide[]).map(side => (
-                  <button
-                    key={side}
-                    onClick={() => setBoatConfig(prev => ({ ...prev, side }))}
+                  <button key={side} onClick={() => setBoatConfig(prev => ({ ...prev, side }))}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                       boatConfig.side === side
-                        ? side === "port"
-                          ? "bg-red-500 text-white border-red-500"
-                          : "bg-green-600 text-white border-green-600"
+                        ? side === "port" ? "bg-red-500 text-white border-red-500" : "bg-green-600 text-white border-green-600"
                         : "bg-background border-border text-foreground hover:border-primary/60"
-                    }`}
-                  >
+                    }`}>
                     {side === "port" ? "Port (left)" : "Starboard (right)"}
                   </button>
                 ))}
               </div>
             </div>
           )}
-
-          {/* Sculling oar — sculling boats */}
           {(isScullOnly || boatConfig.side === "sculling") && (
             <div>
               <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Accelerometer on</p>
               <div className="flex gap-2">
                 {(["port", "starboard"] as ScullingOar[]).map(oar => (
-                  <button
-                    key={oar}
-                    onClick={() => setBoatConfig(prev => ({ ...prev, scullingOar: oar }))}
+                  <button key={oar} onClick={() => setBoatConfig(prev => ({ ...prev, scullingOar: oar }))}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                       boatConfig.scullingOar === oar
-                        ? oar === "port"
-                          ? "bg-red-500 text-white border-red-500"
-                          : "bg-green-600 text-white border-green-600"
+                        ? oar === "port" ? "bg-red-500 text-white border-red-500" : "bg-green-600 text-white border-green-600"
                         : "bg-background border-border text-foreground hover:border-primary/60"
-                    }`}
-                  >
+                    }`}>
                     {oar === "port" ? "Port oar (left)" : "Starboard oar (right)"}
                   </button>
                 ))}
@@ -971,24 +951,19 @@ export default function Analyzer() {
             </div>
           )}
         </div>
-
-        {/* Summary line */}
         <p className="text-xs text-muted-foreground border-t pt-3">
           <span className="font-medium text-foreground">{boatConfigLabel(boatConfig)}</span>
         </p>
       </div>
     );
 
-    // DropZone sub-component (reused in both empty and sessions-list states)
     const DropZone = (
-      <div
-        data-testid="upload-dropzone"
+      <div data-testid="upload-dropzone"
         className={`border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center text-center transition-colors
           ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
         onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
         onDragLeave={() => setIsDragging(false)}
-        onDrop={handleFileUpload}
-      >
+        onDrop={handleFileUpload}>
         <div className="h-12 w-12 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-3">
           <UploadCloud className="h-6 w-6" />
         </div>
@@ -1001,124 +976,115 @@ export default function Analyzer() {
       </div>
     );
 
-    if (sessions.length === 0) {
-      return (
-        <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
-          <div className="max-w-xl w-full space-y-4">
-            <div className="text-center mb-6">
-              <div className="flex items-center justify-center gap-2 mb-3">
-                <Activity className="text-primary h-7 w-7" />
-                <h1 className="text-3xl font-bold tracking-tight text-primary">Rowing Analyzer</h1>
-              </div>
-              <p className="text-muted-foreground">Upload accelerometer session files to analyse and compare your rowing.</p>
-            </div>
-            {BoatConfigPanel}
-            {DropZone}
-            <p className="text-xs text-muted-foreground text-center">All processing happens in your browser. No data leaves your device.</p>
-          </div>
-        </div>
-      );
-    }
-
-    // Sessions overview page
-    return (
-      <div className="min-h-screen bg-background pb-12">
-        <header className="border-b bg-card">
-          <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="text-primary h-5 w-5" />
-              <h1 className="font-semibold text-lg">Rowing Analyzer</h1>
-            </div>
-            <Button data-testid="button-theme-toggle" variant="ghost" size="icon"
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
-              <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
-              <Moon className="absolute h-[1.2rem] w-[1.2rem] rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
-              <span className="sr-only">Toggle theme</span>
+    // ── Session card ──────────────────────────────────────────────────────────
+    const SessionCard = ({ s }: { s: SessionRecord }) => (
+      <Card className="cursor-pointer hover:border-primary/60 transition-colors group"
+        onClick={() => { setActiveSessionId(s.id); setActiveTab("workouts"); }}>
+        <CardHeader className="pb-2">
+          <div className="flex items-start justify-between gap-2">
+            <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
+              {s.fileName.replace(/\.[^/.]+$/, "")}
+            </CardTitle>
+            <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
+              onClick={ev => { ev.stopPropagation(); removeSession(s.id); }}>
+              <RotateCcw className="h-3.5 w-3.5" />
             </Button>
           </div>
-        </header>
+          <CardDescription className="text-xs">{s.deviceLabels[0]} / {s.deviceLabels[1]}</CardDescription>
+          <p className="text-xs text-muted-foreground mt-0.5 truncate">{boatConfigLabel(s.boatConfig)}</p>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <div className="grid grid-cols-3 gap-2 text-center mt-2">
+            <div>
+              <p className="text-xs text-muted-foreground uppercase tracking-wide">Duration</p>
+              <p className="font-bold text-primary text-sm mt-0.5">{formatDuration(s.summary.duration)}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground uppercase tracking-wide">Strokes</p>
+              <p className="font-bold text-primary text-sm mt-0.5">{s.summary.strokeCount.toLocaleString()}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground uppercase tracking-wide">Avg Rate</p>
+              <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
+            </div>
+          </div>
+          <div className="mt-3 pt-3 border-t flex items-center justify-between">
+            <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
+            <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
+          </div>
+        </CardContent>
+      </Card>
+    );
 
-        <main className="container mx-auto px-4 pt-8 space-y-8">
-          {/* Session cards */}
-          <div>
-            <h2 className="text-lg font-semibold mb-4">Sessions ({sessions.length})</h2>
+    // ── Tab content definitions ───────────────────────────────────────────────
+
+    const WorkoutsTab = (
+      <div className="space-y-6">
+        {sessions.length === 0 ? (
+          <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
+            <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
+              <Activity className="h-8 w-8 text-muted-foreground" />
+            </div>
+            <div>
+              <p className="font-semibold text-foreground">No workouts yet</p>
+              <p className="text-sm text-muted-foreground mt-1">Upload your first session to get started.</p>
+            </div>
+            <Button onClick={() => setActiveTab("upload")}><UploadCloud className="h-4 w-4 mr-2" /> Upload Workout</Button>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">{sessions.length} workout{sessions.length !== 1 ? "s" : ""}</h2>
+              <Button variant="outline" size="sm" onClick={() => setActiveTab("upload")}>
+                <UploadCloud className="h-4 w-4 mr-2" /> Add Workout
+              </Button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {sessions.map(s => (
-                <Card key={s.id} className="cursor-pointer hover:border-primary/60 transition-colors group"
-                  onClick={() => setActiveSessionId(s.id)}>
-                  <CardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
-                        {s.fileName.replace(/\.[^/.]+$/, "")}
-                      </CardTitle>
-                      <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
-                        onClick={ev => { ev.stopPropagation(); removeSession(s.id); }}>
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                    <CardDescription className="text-xs">{s.deviceLabels[0]} / {s.deviceLabels[1]}</CardDescription>
-                    <p className="text-xs text-muted-foreground mt-0.5 truncate">{boatConfigLabel(s.boatConfig)}</p>
-                  </CardHeader>
-                  <CardContent className="pt-0">
-                    <div className="grid grid-cols-3 gap-2 text-center mt-2">
-                      <div>
-                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Duration</p>
-                        <p className="font-bold text-primary text-sm mt-0.5">{formatDuration(s.summary.duration)}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Strokes</p>
-                        <p className="font-bold text-primary text-sm mt-0.5">{s.summary.strokeCount.toLocaleString()}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Avg Rate</p>
-                        <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
-                      </div>
-                    </div>
-                    <div className="mt-3 pt-3 border-t flex items-center justify-between">
-                      <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
-                      <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
+              {sessions.map(s => <SessionCard key={s.id} s={s} />)}
             </div>
-          </div>
+          </>
+        )}
+      </div>
+    );
 
-          {/* Boat config + add session */}
-          <div className="space-y-3">
-            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Add another session</h2>
-            {BoatConfigPanel}
-            <div
-              className={`rounded-lg border-2 border-dashed p-5 ${isDragging ? "border-primary bg-primary/5" : "border-border"} transition-colors`}
-              onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleFileUpload}
-            >
-              <div className="flex flex-col items-center justify-center text-center gap-2">
-                <div className="h-10 w-10 bg-muted rounded-full flex items-center justify-center">
-                  <UploadCloud className="h-5 w-5 text-muted-foreground" />
-                </div>
-                <p className="text-sm font-medium text-muted-foreground">Drag and drop, or select a file</p>
-                <div className="relative mt-1">
-                  <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
-                  <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
-                </div>
-              </div>
+    const UploadTab = (
+      <div className="max-w-xl mx-auto space-y-4">
+        <div className="text-center pb-2">
+          <p className="text-muted-foreground text-sm">Set up your boat configuration, then upload an accelerometer file.</p>
+        </div>
+        {BoatConfigPanel}
+        {DropZone}
+        <p className="text-xs text-muted-foreground text-center">All processing happens in your browser. No data leaves your device.</p>
+      </div>
+    );
+
+    const TrendsTab = (
+      <div className="space-y-6">
+        {sessions.length < 2 ? (
+          <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
+            <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
+              <Activity className="h-8 w-8 text-muted-foreground" />
             </div>
+            <div>
+              <p className="font-semibold text-foreground">Not enough data yet</p>
+              <p className="text-sm text-muted-foreground mt-1">Upload at least 2 workouts to see trends and comparisons.</p>
+            </div>
+            <Button onClick={() => setActiveTab("upload")}><UploadCloud className="h-4 w-4 mr-2" /> Upload Workout</Button>
           </div>
-
-          {/* Cross-session comparison table */}
-          {sessions.length >= 2 && (
+        ) : (
+          <>
+            {/* Comparison table */}
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Session Comparison</CardTitle>
-                <CardDescription>Key metrics across all uploaded sessions. Click a row to open that session.</CardDescription>
+                <CardDescription>Key metrics across all uploaded sessions. Click a row to open that session's full analysis.</CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
                       <th className="text-left py-2 pr-4 font-medium">Session</th>
+                      <th className="text-left py-2 px-3 font-medium">Boat</th>
                       <th className="text-center py-2 px-3 font-medium">Duration</th>
                       <th className="text-center py-2 px-3 font-medium">Strokes</th>
                       <th className="text-right py-2 px-3 font-medium">Avg Rate</th>
@@ -1128,7 +1094,10 @@ export default function Analyzer() {
                     {sessions.map(s => (
                       <tr key={s.id} className="border-b border-border/50 hover:bg-muted/30 cursor-pointer transition-colors"
                         onClick={() => setActiveSessionId(s.id)}>
-                        <td className="py-2.5 pr-4 font-medium truncate max-w-[200px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
+                        <td className="py-2.5 pr-4 font-medium truncate max-w-[180px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
+                        <td className="py-2.5 px-3 text-xs text-muted-foreground whitespace-nowrap">
+                          {BOAT_CLASSES.find(b => b.value === s.boatConfig.boatClass)?.label ?? s.boatConfig.boatClass}
+                        </td>
                         <td className="text-center py-2.5 px-3 text-muted-foreground">{formatDuration(s.summary.duration)}</td>
                         <td className="text-center py-2.5 px-3">{s.summary.strokeCount.toLocaleString()}</td>
                         <td className="text-right py-2.5 px-3 font-medium text-primary">{s.summary.avgRate.toFixed(1)} spm</td>
@@ -1138,7 +1107,161 @@ export default function Analyzer() {
                 </table>
               </CardContent>
             </Card>
-          )}
+
+            {/* Trend charts */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Stroke Rate Trend</CardTitle>
+                  <CardDescription className="text-xs">Average rate per session</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ResponsiveContainer width="100%" height={160}>
+                    <ComposedChart data={sessions.map((s, i) => ({
+                      name: s.fileName.replace(/\.[^/.]+$/, "").slice(0, 14),
+                      rate: Math.round(s.summary.avgRate * 10) / 10,
+                      idx: i + 1,
+                    }))}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                      <YAxis tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" spm" domain={["auto","auto"]} />
+                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                        formatter={(v: number) => [`${v} spm`, "Avg rate"]} />
+                      <Bar dataKey="rate" fill="hsl(var(--chart-1))" fillOpacity={0.7} radius={[3,3,0,0]} isAnimationActive={false} />
+                      <Line dataKey="rate" stroke="hsl(var(--chart-1))" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Session Duration Trend</CardTitle>
+                  <CardDescription className="text-xs">Total duration per session</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ResponsiveContainer width="100%" height={160}>
+                    <ComposedChart data={sessions.map(s => ({
+                      name: s.fileName.replace(/\.[^/.]+$/, "").slice(0, 14),
+                      mins: Math.round(s.summary.duration / 60 * 10) / 10,
+                    }))}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                      <YAxis tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" min" domain={["auto","auto"]} />
+                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                        formatter={(v: number) => [`${v} min`, "Duration"]} />
+                      <Bar dataKey="mins" fill="hsl(var(--chart-3))" fillOpacity={0.7} radius={[3,3,0,0]} isAnimationActive={false} />
+                      <Line dataKey="mins" stroke="hsl(var(--chart-3))" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Total Stroke Volume</CardTitle>
+                  <CardDescription className="text-xs">Strokes per session</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ResponsiveContainer width="100%" height={160}>
+                    <ComposedChart data={sessions.map(s => ({
+                      name: s.fileName.replace(/\.[^/.]+$/, "").slice(0, 14),
+                      strokes: s.summary.strokeCount,
+                    }))}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                      <YAxis tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" domain={["auto","auto"]} />
+                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                        formatter={(v: number) => [v.toLocaleString(), "Strokes"]} />
+                      <Bar dataKey="strokes" fill="hsl(var(--chart-2))" fillOpacity={0.7} radius={[3,3,0,0]} isAnimationActive={false} />
+                      <Line dataKey="strokes" stroke="hsl(var(--chart-2))" strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Diagnostics</CardTitle>
+                  <CardDescription className="text-xs">Patterns across your sessions</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {(() => {
+                    const rates = sessions.map(s => s.summary.avgRate);
+                    const rateAvg = rates.reduce((a, v) => a + v, 0) / rates.length;
+                    const rateRange = Math.max(...rates) - Math.min(...rates);
+                    const totalStrokes = sessions.reduce((a, s) => a + s.summary.strokeCount, 0);
+                    const totalMins = sessions.reduce((a, s) => a + s.summary.duration, 0) / 60;
+                    const tips: { type: "good" | "info" | "warn"; text: string }[] = [];
+                    if (rateRange < 2) tips.push({ type: "good", text: `Very consistent stroke rate across sessions (range: ${rateRange.toFixed(1)} spm).` });
+                    else if (rateRange > 5) tips.push({ type: "warn", text: `Large rate variation across sessions (${rateRange.toFixed(1)} spm range) — training conditions may differ.` });
+                    tips.push({ type: "info", text: `Session average rate: ${rateAvg.toFixed(1)} spm across ${sessions.length} sessions.` });
+                    tips.push({ type: "info", text: `Total volume: ${totalStrokes.toLocaleString()} strokes over ${totalMins.toFixed(0)} minutes.` });
+                    return tips.map((t, i) => (
+                      <div key={i} className={`flex gap-2 text-xs p-2 rounded-lg ${
+                        t.type === "good" ? "bg-green-50 dark:bg-green-950/20 text-green-700 dark:text-green-300" :
+                        t.type === "warn" ? "bg-orange-50 dark:bg-orange-950/20 text-orange-700 dark:text-orange-300" :
+                        "bg-muted/50 text-muted-foreground"
+                      }`}>
+                        <span>{t.type === "good" ? "✓" : t.type === "warn" ? "⚠" : "·"}</span>
+                        <span>{t.text}</span>
+                      </div>
+                    ));
+                  })()}
+                </CardContent>
+              </Card>
+            </div>
+          </>
+        )}
+      </div>
+    );
+
+    // ── Tab bar shell ─────────────────────────────────────────────────────────
+    const tabs = [
+      { id: "workouts" as const, label: "Workouts", count: sessions.length },
+      { id: "upload"   as const, label: "Upload" },
+      { id: "trends"   as const, label: "Trends & Diagnostics" },
+    ];
+
+    return (
+      <div className="min-h-screen bg-background">
+        <header className="border-b bg-card sticky top-0 z-10">
+          <div className="container mx-auto px-4 h-14 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2 shrink-0">
+              <Activity className="text-primary h-5 w-5" />
+              <span className="font-semibold text-base">Rowing Analyzer</span>
+            </div>
+            {/* Tab nav */}
+            <nav className="flex items-center gap-1 flex-1 justify-center">
+              {tabs.map(tab => (
+                <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                    activeTab === tab.id
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+                  }`}>
+                  {tab.label}
+                  {tab.count !== undefined && tab.count > 0 && (
+                    <span className={`text-xs px-1.5 py-0.5 rounded-full font-semibold ${
+                      activeTab === tab.id ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                    }`}>{tab.count}</span>
+                  )}
+                </button>
+              ))}
+            </nav>
+            <Button data-testid="button-theme-toggle" variant="ghost" size="icon" className="shrink-0"
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
+              <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+              <Moon className="absolute h-[1.2rem] w-[1.2rem] rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+              <span className="sr-only">Toggle theme</span>
+            </Button>
+          </div>
+        </header>
+
+        <main className="container mx-auto px-4 py-8">
+          {activeTab === "workouts" && WorkoutsTab}
+          {activeTab === "upload"   && UploadTab}
+          {activeTab === "trends"   && TrendsTab}
         </main>
       </div>
     );
@@ -1154,8 +1277,8 @@ export default function Analyzer() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => setActiveSessionId(null)}>
-              ← Sessions
+              onClick={() => { setActiveSessionId(null); setActiveTab("workouts"); }}>
+              ← Workouts
             </Button>
             <div className="w-px h-5 bg-border shrink-0" />
             <Activity className="text-primary h-4 w-4 shrink-0" />
