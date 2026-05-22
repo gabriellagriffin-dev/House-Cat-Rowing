@@ -1,10 +1,10 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 import * as XLSX from "xlsx";
 import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
@@ -16,6 +16,15 @@ import {
 } from "@/components/ui/table";
 import { CSVLink } from "react-csv";
 import { useTheme } from "@/components/theme-provider";
+import { useUser } from "@clerk/react";
+import { useQueryClient } from "@tanstack/react-query";
+import UserMenu from "@/components/UserMenu";
+import TeamPanel from "@/components/TeamPanel";
+import {
+  getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
+  setVisibility as apiSetVisibility, getMyTeam, getTeamSessions,
+  type ApiUser, type ApiTeamInfo, type ApiSession,
+} from "@/lib/api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -166,35 +175,64 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
     };
 
     const points: DataPoint[] = [];
-    const len = Math.min(dev1Rows.length, dev2Rows.length);
+    const daySeconds = 86400;
 
-    // Get session start time so we can offset to 0
+    // Build a sorted timestamp → row map for dev2 so we can match by time rather than index.
+    // This ensures the two device streams are properly time-aligned even when sampling rates
+    // differ or individual samples are dropped from one device.
+    type TimedRow = { t: number; row: unknown[] };
+    const dev2Timed: TimedRow[] = [];
+    {
+      let prev2 = -Infinity;
+      for (const row of dev2Rows) {
+        let t = toSec(row);
+        if (t === null) continue;
+        if (t < prev2 - 3600) t += daySeconds; // midnight wrap
+        prev2 = t;
+        dev2Timed.push({ t, row });
+      }
+    }
+    dev2Timed.sort((a, b) => a.t - b.t);
+
+    // Binary-search closest dev2 sample for a given target time.
+    // Returns null when the closest match is more than 0.5 s away.
+    function findClosestDev2(targetT: number): unknown[] | null {
+      let lo = 0, hi = dev2Timed.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (dev2Timed[mid].t < targetT) lo = mid + 1; else hi = mid;
+      }
+      let best = dev2Timed[lo];
+      if (lo > 0) {
+        const prev = dev2Timed[lo - 1];
+        if (Math.abs(prev.t - targetT) < Math.abs(best.t - targetT)) best = prev;
+      }
+      return best && Math.abs(best.t - targetT) <= 0.5 ? best.row : null;
+    }
+
+    // Get session start time from dev1
     let t0: number | null = null;
-    for (let i = 0; i < len; i++) {
-      const t = toSec(dev1Rows[i]);
-      if (t !== null) { t0 = t; break; }
+    let prevT = 0;
+    for (const row of dev1Rows) {
+      const t = toSec(row);
+      if (t !== null) { t0 = t; prevT = t; break; }
     }
     if (t0 === null) return [];
 
-    // Handle midnight wrap (session spanning 23:59→00:00)
-    let prevT = t0;
-    const daySeconds = 86400;
-
-    for (let i = 0; i < len; i++) {
-      let t = toSec(dev1Rows[i]);
+    for (const r1 of dev1Rows) {
+      let t = toSec(r1);
       if (t === null) continue;
-      // Handle midnight roll-over
-      if (t < prevT - 3600) t += daySeconds;
+      if (t < prevT - 3600) t += daySeconds; // midnight wrap
       prevT = t;
 
-      const r1 = dev1Rows[i];
-      const r2 = dev2Rows[i];
+      const r2 = findClosestDev2(t);
+      // If no matching dev2 sample in window, carry forward sensor 2 as zero (boat-only file)
       const s1x = Number(r1[axIdx]) || 0;
       const s1y = Number(r1[ayIdx ?? axIdx]) || 0;
       const s1z = Number(r1[azIdx ?? axIdx]) || 0;
-      const s2x = Number(r2[axIdx]) || 0;
-      const s2y = Number(r2[ayIdx ?? axIdx]) || 0;
-      const s2z = Number(r2[azIdx ?? axIdx]) || 0;
+      const s2x = r2 ? (Number(r2[axIdx]) || 0) : 0;
+      const s2y = r2 ? (Number(r2[ayIdx ?? axIdx]) || 0) : 0;
+      const s2z = r2 ? (Number(r2[azIdx ?? axIdx]) || 0) : 0;
       points.push({
         time: t - t0,
         s1x, s1y, s1z, s2x, s2y, s2z,
@@ -358,9 +396,18 @@ export default function Analyzer() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends">("upload");
+  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "team">("upload");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
+
+  // ── Account state ─────────────────────────────────────────────────────────
+  const { isSignedIn }                        = useUser();
+  const queryClient                           = useQueryClient();
+  const [accountUser, setAccountUser]         = useState<ApiUser | null>(null);
+  const [savedIds, setSavedIds]               = useState<Set<string>>(new Set());
+  const [sessionVisibility, setSessionVisibility] = useState<Map<string, "private" | "team">>(new Map());
+  const [teamInfo, setTeamInfo]               = useState<ApiTeamInfo | null>(null);
+  const [teamSessions, setTeamSessions]       = useState<ApiSession[]>([]);
 
   // Derived: which boat class info is selected
   const activeBCInfo = BOAT_CLASSES.find(b => b.value === boatConfig.boatClass)!;
@@ -432,6 +479,10 @@ export default function Analyzer() {
         setActiveSessionId(newSession.id);
         setWorkoutDescription("");
         toast({ title: "Session loaded", description: `${newSession.fileName} — ${(parsed.length / 1000).toFixed(0)}k data points` });
+        // Auto-save summary to account (raw waveform stays in browser only)
+        if (isSignedIn) {
+          saveSessionToAccount(newSession, "private").catch(() => {});
+        }
       } catch (err) {
         console.error(err);
         toast({ title: "Error", description: "Failed to read file.", variant: "destructive" });
@@ -470,11 +521,21 @@ export default function Analyzer() {
     });
 
     // ── Rest + Drill detection (3 s rolling window, two thresholds) ──
-    // REST  = boat essentially stopped (local accel < REST_FACTOR  × session median)
-    // DRILL = low but non-zero activity (accel between REST_FACTOR and DRILL_FACTOR × median)
-    // ACTIVE = normal rowing
+    //
+    // Only the BOAT sensor (s1 = stroke coach / hull accelerometer) determines rest.
+    // When the boat is still, it's rest regardless of what the oar/person sensor shows.
+    // Motion on s2 during rest = rower body movement or tidal/current drift.
+    //
+    // Reference level: 70th-percentile of s1 across the full session.
+    // Using the 70th pct (rather than the median) means sessions with long rest periods
+    // don't drag the threshold down and make rest harder to detect.
+    //
+    // REST  = boat sensor local avg < REST_FACTOR  × reference   (boat stopped)
+    // DRILL = boat sensor local avg < DRILL_FACTOR × reference   (light paddle / warm-down)
+    // ACTIVE = rowing
     const actWin   = Math.max(5, Math.round(sampleRate * 3));
-    const sessMed  = medianOf(smoothed.map(d => d.s1magAvg)); // boat sensor only — better proxy for boat motion
+    const s1Sorted = [...smoothed.map(d => d.s1magAvg)].sort((a, b) => a - b);
+    const sessMed  = s1Sorted[Math.floor(s1Sorted.length * 0.70)]; // 70th pct of boat sensor
     const restThr  = sessMed * REST_FACTOR;
     const drillThr = sessMed * DRILL_FACTOR;
 
@@ -482,8 +543,9 @@ export default function Analyzer() {
     const actLevel = smoothed.map((_, i, arr) => {
       const s = Math.max(0, i - Math.floor(actWin/2));
       const e = Math.min(arr.length, i + Math.floor(actWin/2) + 1);
-      const local = arr.slice(s, e).reduce((a, v) => a + v.s1magAvg, 0) / (e - s);
-      return local < restThr ? 2 : local < drillThr ? 1 : 0;
+      // Use ONLY boat sensor (s1) to classify activity level
+      const localBoat = arr.slice(s, e).reduce((a, v) => a + v.s1magAvg, 0) / (e - s);
+      return localBoat < restThr ? 2 : localBoat < drillThr ? 1 : 0;
     });
 
     // Helper: build and merge segments for a given minimum activity level
@@ -913,9 +975,67 @@ export default function Analyzer() {
     return data.filter((_, i) => i % step === 0);
   }, [data]);
 
-  const removeSession = (id: string) => {
+  // ── Account sync ──────────────────────────────────────────────────────────
+  const syncAccount = useCallback(async () => {
+    if (!isSignedIn) return;
+    try {
+      const [me, saved, team] = await Promise.all([getMe(), listSessions(), getMyTeam()]);
+      setAccountUser(me);
+      setSavedIds(new Set(saved.map(s => s.id)));
+      setSessionVisibility(new Map(saved.map(s => [s.id, s.visibility as "private" | "team"])));
+      setTeamInfo(team);
+      if (team && me.role === "coach") {
+        const ts = await getTeamSessions();
+        setTeamSessions(ts);
+      } else {
+        setTeamSessions([]);
+      }
+    } catch { /* non-critical */ }
+  }, [isSignedIn]);
+
+  useEffect(() => { syncAccount(); }, [syncAccount]);
+  // Invalidate react-query cache when account user changes
+  useEffect(() => { queryClient.invalidateQueries(); }, [accountUser?.clerkUserId, queryClient]);
+
+  const saveSessionToAccount = useCallback(async (session: typeof sessions[number], visibility: "private" | "team" = "private") => {
+    if (!isSignedIn) return;
+    try {
+      await apiSaveSession({
+        id: session.id,
+        fileName: session.fileName,
+        description: session.description,
+        boatConfig: session.boatConfig,
+        summary: session.summary,
+        visibility,
+        dataPoints: session.data.length,
+      });
+      setSavedIds(prev => new Set([...prev, session.id]));
+      setSessionVisibility(prev => new Map([...prev, [session.id, visibility]]));
+      toast({ title: "Saved to account", description: session.fileName });
+    } catch (e: unknown) {
+      toast({ title: "Save failed", description: e instanceof Error ? e.message : "Try again", variant: "destructive" });
+    }
+  }, [isSignedIn, toast]);
+
+  const toggleVisibility = useCallback(async (sessionId: string) => {
+    if (!isSignedIn) return;
+    const current = sessionVisibility.get(sessionId) ?? "private";
+    const next: "private" | "team" = current === "private" ? "team" : "private";
+    try {
+      await apiSetVisibility(sessionId, next);
+      setSessionVisibility(prev => new Map([...prev, [sessionId, next]]));
+      toast({ title: next === "team" ? "Shared with team" : "Set to private" });
+    } catch { /* ignore */ }
+  }, [isSignedIn, sessionVisibility, toast]);
+
+  const removeSession = async (id: string) => {
     setSessions(prev => prev.filter(s => s.id !== id));
     if (activeSessionId === id) setActiveSessionId(null);
+    if (savedIds.has(id) && isSignedIn) {
+      await apiDeleteSession(id).catch(() => {});
+      setSavedIds(prev => { const n = new Set(prev); n.delete(id); return n; });
+      setSessionVisibility(prev => { const n = new Map(prev); n.delete(id); return n; });
+    }
   };
 
   // ── Upload / Sessions overview ─────────────────────────────────────────────
@@ -1260,6 +1380,35 @@ export default function Analyzer() {
             <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
             <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
           </div>
+          {/* Account actions row */}
+          {isSignedIn && (
+            <div className="flex items-center gap-2 mt-3 pt-3 border-t border-border/50" onClick={ev => ev.stopPropagation()}>
+              {!savedIds.has(s.id) ? (
+                <button
+                  onClick={() => saveSessionToAccount(s, "private")}
+                  className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-sky-500 transition-colors"
+                >
+                  <Cloud className="h-3.5 w-3.5" /> Save to account
+                </button>
+              ) : (
+                <>
+                  <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
+                    <CloudCheck className="h-3.5 w-3.5" /> Saved
+                  </span>
+                  <span className="text-muted-foreground/40">·</span>
+                  <button
+                    onClick={() => toggleVisibility(s.id)}
+                    className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {sessionVisibility.get(s.id) === "team"
+                      ? <><Globe className="h-3.5 w-3.5 text-green-500" /> Shared with team</>
+                      : <><Lock className="h-3.5 w-3.5" /> Private</>
+                    }
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
     );
@@ -1317,7 +1466,7 @@ export default function Analyzer() {
           <p className="text-xs text-muted-foreground">{workoutDescription.length > 0 ? `${workoutDescription.length} characters` : "Describe the session, conditions, or coaching focus."}</p>
         </div>
         {DropZone}
-        <p className="text-xs text-muted-foreground text-center">All processing happens in your browser. No data leaves your device.</p>
+        <p className="text-xs text-muted-foreground text-center">Raw waveform data is processed in your browser only. If you're signed in, session summaries (not raw data) are saved to your account.</p>
       </div>
     );
 
@@ -1484,6 +1633,7 @@ export default function Analyzer() {
       { id: "workouts" as const, label: "Workouts", count: sessions.length },
       { id: "upload"   as const, label: "Upload" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
+      { id: "team"     as const, label: "Team" },
     ];
 
     return (
@@ -1512,6 +1662,13 @@ export default function Analyzer() {
                 </button>
               ))}
             </nav>
+            {isSignedIn && accountUser && (
+              <UserMenu
+                role={accountUser.role}
+                displayName={accountUser.displayName}
+                onProfileUpdate={(name, role) => setAccountUser(prev => prev ? { ...prev, displayName: name, role } : prev)}
+              />
+            )}
             <Button data-testid="button-theme-toggle" variant="ghost" size="icon" className="shrink-0"
               onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
               <Sun className="h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
@@ -1525,6 +1682,21 @@ export default function Analyzer() {
           {activeTab === "workouts" && WorkoutsTab}
           {activeTab === "upload"   && UploadTab}
           {activeTab === "trends"   && TrendsTab}
+          {activeTab === "team" && (
+            isSignedIn
+              ? <TeamPanel
+                  teamInfo={teamInfo}
+                  teamSessions={teamSessions}
+                  userRole={accountUser?.role ?? "rower"}
+                  onTeamChanged={syncAccount}
+                  formatDuration={formatDuration}
+                />
+              : <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+                  <Users className="h-10 w-10 text-muted-foreground/40" />
+                  <p className="font-semibold">Sign in to use teams</p>
+                  <p className="text-sm text-muted-foreground">Create or join a team to share sessions with your coach.</p>
+                </div>
+          )}
         </main>
       </div>
     );

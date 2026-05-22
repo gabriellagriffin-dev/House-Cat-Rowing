@@ -1,13 +1,12 @@
-# [Project name]
+# Rowing Analyzer
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A rowing performance analysis app where users upload Excel accelerometer files from boat/oar sensors and get detailed insights — stroke rate, catch/finish angles, rest detection, fatigue trends, and team sharing.
 
 ## Run & Operate
 
 - `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - Required env: `DATABASE_URL` — Postgres connection string
 
@@ -16,30 +15,52 @@ _Replace the heading above with the project's name, and this line with one sente
 - pnpm workspaces, Node.js 24, TypeScript 5.9
 - API: Express 5
 - DB: PostgreSQL + Drizzle ORM
+- Auth: Clerk (cookie-based for web, proxy at `/api/__clerk`)
 - Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
+- Frontend: React + Vite + Tailwind v4 + shadcn/ui + Recharts
 - Build: esbuild (CJS bundle)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/rowing-analyzer/src/pages/Analyzer.tsx` — main 2500-line analyzer component (all browser-side analysis)
+- `artifacts/rowing-analyzer/src/pages/Landing.tsx` — public landing page
+- `artifacts/rowing-analyzer/src/components/UserMenu.tsx` — user profile dropdown
+- `artifacts/rowing-analyzer/src/components/TeamPanel.tsx` — team create/join/view UI
+- `artifacts/rowing-analyzer/src/lib/api.ts` — typed API client helpers
+- `artifacts/api-server/src/routes/` — Express routes (users, teams, sessions, health)
+- `artifacts/api-server/src/middlewares/` — Clerk auth middleware + requireAuth
+- `lib/db/src/schema/` — Drizzle tables: users, teams, sessions
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Raw accelerometer waveform stays in the browser only — only session summaries (duration, stroke count, avg rate, boat config) are persisted to the DB
+- Rest detection uses ONLY the boat sensor (device 1 / stroke coach) as the activity signal; a 70th-percentile reference avoids sessions with long rest dragging the threshold down
+- Device time-sync: in interleaved files, device 2 rows are matched to device 1 by timestamp (binary search, 0.5 s window) instead of by index — handles different sampling rates and dropped samples
+- Clerk auth is cookie-based for the web; no Bearer tokens needed on browser API calls
+- Sessions are upserted by id (check-then-insert/update) because Drizzle's `.onConflictDoUpdate` has a type-inference issue with text primary keys
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- Public landing page → Clerk sign-in/sign-up → /app (analyzer)
+- **Workouts tab**: session cards with Save to account / privacy toggle (private ↔ team-shared)
+- **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in
+- **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
+- **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
+- User menu: display name + role (Rower / Coach) editable inline
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- Rest detection should use boat sensor (stroke coach) only — not combined sensor average
+- Device sync must be timestamp-based, not index-based
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- `tailwindcss({ optimize: false })` in vite.config.ts is required — prevents Clerk theme CSS from being reordered in prod builds
+- `@layer theme, base, clerk, components, utilities` must precede `@import "tailwindcss"` in index.css
+- DB push: `pnpm --filter @workspace/db run push` — use `push-force` if column conflicts arise
+- The API server builds with esbuild, so typecheck errors don't block the runtime — always run `pnpm run typecheck` to verify
 
 ## Pointers
 
 - See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- See the `clerk-auth` skill for Clerk setup and customization details
