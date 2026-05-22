@@ -1141,31 +1141,52 @@ export default function Analyzer() {
             {/* Mini diagram */}
             <div className="flex flex-col items-center gap-1 select-none">
               <p className="text-xs text-muted-foreground mb-0.5">Preview</p>
-              <svg viewBox="0 0 80 180" width={56} height={126} className="overflow-visible">
-                {/* Boat hull outline — narrow at bow, wide at stern */}
-                <path d="M40,6 C48,6 58,30 60,80 C60,130 55,168 40,174 C25,168 20,130 20,80 C22,30 32,6 40,6 Z"
-                  fill="none" stroke="hsl(var(--border))" strokeWidth="2" />
-                {/* Bow label */}
-                <text x="40" y="2" textAnchor="middle" fontSize="7" fill="hsl(var(--muted-foreground))">BOW</text>
-                {/* Stern label */}
-                <text x="40" y="182" textAnchor="middle" fontSize="7" fill="hsl(var(--muted-foreground))">STERN</text>
-                {/* Port / Stbd labels */}
-                <text x="5" y="90" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">P</text>
-                <text x="75" y="90" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">S</text>
-                {/* Sensor dot */}
+              {/* viewBox wider to fit arrow + labels outside hull */}
+              <svg viewBox="-20 -16 120 212" width={70} height={148} className="overflow-visible">
+                {/* Direction-of-travel arrow on the left */}
+                <line x1="-10" y1="90" x2="-10" y2="18" stroke="hsl(var(--primary))" strokeWidth="1.5" markerEnd="url(#arr)" />
+                <defs>
+                  <marker id="arr" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+                    <path d="M0,0 L6,3 L0,6 Z" fill="hsl(var(--primary))" />
+                  </marker>
+                </defs>
+                <text x="-10" y="108" textAnchor="middle" fontSize="6" fill="hsl(var(--primary))">travel</text>
+
+                {/* Boat hull — pointed at bow (top), rounded at stern (bottom) */}
+                <path d="M40,8 C47,8 56,28 58,80 C58,128 54,166 40,172 C26,166 22,128 22,80 C24,28 33,8 40,8 Z"
+                  fill="hsl(var(--muted)/0.3)" stroke="hsl(var(--border))" strokeWidth="1.5" />
+
+                {/* BOW — top, finish-line end */}
+                <text x="40" y="5" textAnchor="middle" fontSize="7" fontWeight="600" fill="hsl(var(--foreground))">BOW</text>
+                <text x="40" y="-4" textAnchor="middle" fontSize="5.5" fill="hsl(var(--muted-foreground))">finish line →</text>
+
+                {/* STERN — bottom, rowers face this way */}
+                <text x="40" y="183" textAnchor="middle" fontSize="7" fontWeight="600" fill="hsl(var(--foreground))">STERN</text>
+                <text x="40" y="191" textAnchor="middle" fontSize="5.5" fill="hsl(var(--muted-foreground))">← rowers face</text>
+
+                {/* Port / Starboard labels */}
+                <text x="10" y="88" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">P</text>
+                <text x="70" y="88" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">S</text>
+
+                {/* Rower silhouette hints — small circles at stroke/bow seats */}
+                <circle cx="40" cy="130" r="3.5" fill="none" stroke="hsl(var(--muted-foreground))" strokeWidth="1" strokeDasharray="2,1" />
+                <circle cx="40" cy="50"  r="3.5" fill="none" stroke="hsl(var(--muted-foreground))" strokeWidth="1" strokeDasharray="2,1" />
+
+                {/* Sensor dot — moves with selection */}
                 <circle
-                  cx={boatConfig.sensorLateral === "port" ? 28 : boatConfig.sensorLateral === "starboard" ? 52 : 40}
-                  cy={boatConfig.sensorForeAft === "bow" ? 40 : boatConfig.sensorForeAft === "stern" ? 148 : 90}
+                  cx={boatConfig.sensorLateral === "port" ? 30 : boatConfig.sensorLateral === "starboard" ? 50 : 40}
+                  cy={boatConfig.sensorForeAft  === "bow"  ? 42 : boatConfig.sensorForeAft  === "stern"    ? 148 : 90}
                   r="5"
                   fill="hsl(var(--primary))"
-                  stroke="hsl(var(--primary-foreground))"
+                  stroke="hsl(var(--background))"
                   strokeWidth="1.5"
                 />
               </svg>
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Off-centre mounting introduces pitch/roll crosstalk into the surge axis — recording the position allows the analyser to flag affected data.
+            Bow is the narrow end that crosses the finish line first — rowers face stern (away from bow).
+            Off-centre mounting introduces pitch/roll crosstalk into the surge axis; recording the position lets the analyser flag affected data.
           </p>
         </div>
 
