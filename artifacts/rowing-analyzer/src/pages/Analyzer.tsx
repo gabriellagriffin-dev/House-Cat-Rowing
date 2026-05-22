@@ -5,7 +5,7 @@ import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
@@ -160,7 +160,7 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
     const rows = raw.slice(1) as unknown[][];
     // Separate by device — try "Boat"/"Oar", fall back to first two unique device names
     const deviceNames = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
-    const dev1Name = deviceNames.find(n => /boat/i.test(n)) ?? deviceNames[0] ?? "";
+    const dev1Name = deviceNames.find(n => /boat|stroke.?coach|speedcoach|\bNK\b/i.test(n)) ?? deviceNames[0] ?? "";
     const dev2Name = deviceNames.find(n => /oar/i.test(n)) ?? deviceNames[1] ?? "";
 
     const dev1Rows = rows.filter(r => String(r[deviceColIdx]).trim() === dev1Name);
@@ -1079,6 +1079,22 @@ export default function Analyzer() {
     } catch { /* ignore */ }
   }, [isSignedIn, sessionVisibility, toast]);
 
+  // Attach a Garmin / FIT file to an existing accelerometer session
+  const attachFitToSession = useCallback(async (sessionId: string, file: File) => {
+    try {
+      const result = await parseFitFile(file);
+      setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, fitMeta: result.meta } : s));
+      const flags = [
+        result.meta.hasHeartRate && "Heart rate",
+        result.meta.hasGps && "GPS pace",
+        result.meta.hasStrokeRate && "Stroke rate",
+      ].filter(Boolean).join(", ");
+      toast({ title: "Garmin data attached", description: flags || "FIT file loaded" });
+    } catch {
+      toast({ title: "Could not read FIT file", description: "Make sure it is a valid Garmin export.", variant: "destructive" });
+    }
+  }, [toast]);
+
   const removeSession = async (id: string) => {
     setSessions(prev => prev.filter(s => s.id !== id));
     if (activeSessionId === id) setActiveSessionId(null);
@@ -1412,13 +1428,22 @@ export default function Analyzer() {
             <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
           </div>
         </div>
+        {/* Stroke Coach / two-accelerometer setup callout */}
+        <div className="bg-primary/5 border border-primary/20 rounded-lg px-4 py-3 flex gap-3 items-start">
+          <Activity className="h-4 w-4 text-primary mt-0.5 shrink-0" />
+          <div className="text-xs space-y-0.5">
+            <p className="font-semibold text-foreground">Single with Stroke Coach + two accelerometers</p>
+            <p className="text-muted-foreground">Upload your NK SpeedCoach / Stroke Coach Excel file — it is automatically detected as the <span className="font-medium text-foreground">boat sensor (s1)</span> and used for stroke rate and rest detection. The oar accelerometer (s2) drives catch/finish angle analysis.</p>
+            <p className="text-muted-foreground pt-0.5">After uploading, use <span className="font-medium text-foreground">Attach Garmin data</span> on the session card to overlay heart rate and GPS pace from your watch.</p>
+          </div>
+        </div>
         {/* FIT format hint */}
         <div className="bg-muted/50 rounded-lg px-4 py-3 flex gap-3 items-start">
-          <Activity className="h-4 w-4 text-primary mt-0.5 shrink-0" />
+          <Watch className="h-4 w-4 text-primary mt-0.5 shrink-0" />
           <div className="text-xs text-muted-foreground space-y-0.5">
-            <p className="font-medium text-foreground">Syncing from a fitness tracker?</p>
-            <p>Export a <span className="font-medium">.fit</span> file from Garmin Connect, Garmin watch, Wahoo, Concept2 ErgData, or any ANT+/BLE device and upload it here. Heart rate, GPS pace, and stroke rate are extracted automatically.</p>
-            <p className="pt-0.5">Strava sync (automatic) is coming soon.</p>
+            <p className="font-medium text-foreground">Garmin sync</p>
+            <p>Export a <span className="font-medium">.fit</span> file from Garmin Connect (Activities → your row → Export FIT) and attach it to any session. Heart rate, GPS pace, and stroke rate overlay on top of the accelerometer analysis.</p>
+            <p className="pt-0.5">Wahoo, Concept2 ErgData, Polar, and any ANT+/BLE device also work. Strava automatic sync coming soon.</p>
           </div>
         </div>
       </div>
@@ -1462,9 +1487,27 @@ export default function Analyzer() {
             </div>
           </div>
           <div className="mt-3 pt-3 border-t flex items-center justify-between">
-            <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">{(s.data.length / 1000).toFixed(0)}k data points</span>
+              {s.fitMeta && (
+                <span className="flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium">
+                  <Watch className="h-3 w-3" />
+                  {[s.fitMeta.hasHeartRate && "HR", s.fitMeta.hasGps && "GPS"].filter(Boolean).join(" · ")}
+                </span>
+              )}
+            </div>
             <span className="text-xs text-primary font-medium group-hover:underline">Open →</span>
           </div>
+          {/* Attach Garmin row */}
+          {!s.fitMeta && (
+            <div className="mt-2" onClick={ev => ev.stopPropagation()}>
+              <label className="relative flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer w-fit">
+                <input type="file" accept=".fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  onChange={ev => { const f = ev.target.files?.[0]; if (f) attachFitToSession(s.id, f); ev.target.value = ""; }} />
+                <Paperclip className="h-3.5 w-3.5" /> Attach Garmin data
+              </label>
+            </div>
+          )}
           {/* Account actions row */}
           {isSignedIn && (
             <div className="flex items-center gap-2 mt-3 pt-3 border-t border-border/50" onClick={ev => ev.stopPropagation()}>
@@ -1806,9 +1849,22 @@ export default function Analyzer() {
           </div>
           <div className="flex items-center gap-2">
             <div className="relative hidden sm:block">
-              <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
+              <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.fit" onChange={handleFileUpload} />
               <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Add Session</Button>
             </div>
+            {/* Attach Garmin FIT to the active session */}
+            {activeSessionId && !activeSession?.fitMeta && (
+              <div className="relative hidden sm:block">
+                <input type="file" accept=".fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  onChange={ev => { const f = ev.target.files?.[0]; if (f && activeSessionId) attachFitToSession(activeSessionId, f); ev.target.value = ""; }} />
+                <Button variant="outline" size="sm"><Watch className="h-4 w-4 mr-2" /> Attach Garmin</Button>
+              </div>
+            )}
+            {activeSession?.fitMeta && (
+              <span className="hidden sm:flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400 font-medium bg-green-500/10 px-2.5 py-1 rounded-full">
+                <Watch className="h-3.5 w-3.5" /> Garmin attached
+              </span>
+            )}
             <CSVLink data={stats.strokes} filename={`${fileName?.replace(/\.[^/.]+$/, "") ?? "session"}-strokes.csv`} data-testid="button-export-csv">
               <Button variant="outline" size="sm" className="hidden sm:flex">
                 <FileDown className="h-4 w-4 mr-2" /> Export CSV
