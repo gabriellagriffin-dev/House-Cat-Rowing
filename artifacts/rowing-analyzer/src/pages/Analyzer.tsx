@@ -479,32 +479,48 @@ export default function Analyzer() {
       popupEvents.push({ startTime: popupBuffer[0].time, endTime: popupBuffer[popupBuffer.length-1].time, strokeCount: popupBuffer.length, avgSpm, peakSpm });
     }
 
-    // ── Session phases (active time divided into up to 10 blocks) ──
-    const PHASE_TARGET_SEC = 600; // aim for ~10-min phases
-    const numPhases = Math.max(1, Math.min(10, Math.round(totalActiveTime / PHASE_TARGET_SEC)));
-    const phaseSize = totalDuration / numPhases;
-    const phases = Array.from({ length: numPhases }, (_, i) => {
-      const ps = i * phaseSize, pe = ps + phaseSize;
-      const ph = strokes.filter(s => s.time >= ps && s.time < pe);
-      const phSpm  = ph.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
-      const phForce = ph.map(s => s.peakForce);
-      const phSym   = ph.map(s => s.symmetry * 100);
-      const avgRate  = phSpm.length  > 0 ? meanOf(phSpm)   : 0;
-      const avgForce = phForce.length > 0 ? meanOf(phForce) : 0;
-      const avgSym   = phSym.length  > 0 ? meanOf(phSym)   : 0;
-      const forceVsSession = forceMean > 0 ? ((avgForce - forceMean) / forceMean) * 100 : 0;
-      const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
-      return {
-        label: `${formatTime(ps)}–${formatTime(pe)}`,
-        startTime: ps, endTime: pe,
-        strokeCount: ph.length,
-        avgRate:  Math.round(avgRate * 10) / 10,
-        avgForce: Math.round(avgForce * 1000) / 1000,
-        avgSym:   Math.round(avgSym * 10) / 10,
-        forceVsSession: Math.round(forceVsSession * 10) / 10,
-        rateDelta: Math.round(rateDelta * 10) / 10,
-      };
-    });
+    // ── Session pieces: use rest gaps as natural piece boundaries ──
+    // Build a list of active windows (gaps between rest segments)
+    const activeWindows: { start: number; end: number }[] = [];
+    let cursor = 0;
+    for (const rs of restSegments) {
+      if (rs.start - cursor > 15) activeWindows.push({ start: cursor, end: rs.start });
+      cursor = rs.end;
+    }
+    if (totalDuration - cursor > 15) activeWindows.push({ start: cursor, end: totalDuration });
+
+    // If no rest segments, treat the whole session as one piece
+    const rawPieces = activeWindows.length > 0 ? activeWindows : [{ start: 0, end: totalDuration }];
+
+    const MIN_PIECE_STROKES = 5; // ignore tiny warmup/cooldown fragments
+    const phases = rawPieces
+      .map((win, i) => {
+        const ph = strokes.filter(s => s.time >= win.start && s.time < win.end);
+        const phSpm   = ph.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
+        const phForce = ph.map(s => s.peakForce);
+        const phSym   = ph.map(s => s.symmetry * 100);
+        const avgRate  = phSpm.length  > 0 ? meanOf(phSpm)   : 0;
+        const avgForce = phForce.length > 0 ? meanOf(phForce) : 0;
+        const avgSym   = phSym.length  > 0 ? meanOf(phSym)   : 0;
+        const forceVsSession = forceMean > 0 ? ((avgForce - forceMean) / forceMean) * 100 : 0;
+        const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
+        const durationMin = (win.end - win.start) / 60;
+        return {
+          pieceNumber: i + 1,
+          label: `Piece ${i + 1}`,
+          timeRange: `${formatTime(win.start)}–${formatTime(win.end)}`,
+          durationMin: Math.round(durationMin * 10) / 10,
+          startTime: win.start, endTime: win.end,
+          strokeCount: ph.length,
+          avgRate:  Math.round(avgRate * 10) / 10,
+          avgForce: Math.round(avgForce * 1000) / 1000,
+          avgSym:   Math.round(avgSym * 10) / 10,
+          forceVsSession: Math.round(forceVsSession * 10) / 10,
+          rateDelta: Math.round(rateDelta * 10) / 10,
+        };
+      })
+      .filter(ph => ph.strokeCount >= MIN_PIECE_STROKES)
+      .map((ph, i) => ({ ...ph, pieceNumber: i + 1, label: `Piece ${i + 1}` }));
 
     // ── Deviation analysis: inside vs outside 18–22 band ──
     const bandIn    = strokes.slice(1).filter(s => s.instantSpm >= 18 && s.instantSpm <= 22);
@@ -803,29 +819,32 @@ export default function Analyzer() {
         {/* ── Session Phase Breakdown ── */}
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">Session Phase Breakdown</CardTitle>
+            <CardTitle className="text-base">Piece Breakdown</CardTitle>
             <CardDescription>
-              Session divided into {stats.phases.length} phases of ~{Math.round(stats.totalActiveTime / stats.phases.length / 60)} min each.
-              Force and symmetry show deviation from your session average.
+              {stats.phases.length} piece{stats.phases.length !== 1 ? "s" : ""} detected using rest gaps as boundaries.
+              Force and rate columns show deviation from your session average.
             </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
-                  <th className="text-left py-2 pr-4 font-medium">Phase</th>
+                  <th className="text-left py-2 pr-4 font-medium">Piece</th>
+                  <th className="text-left py-2 px-3 font-medium">Time</th>
+                  <th className="text-center py-2 px-3 font-medium">Duration</th>
                   <th className="text-center py-2 px-3 font-medium">Strokes</th>
                   <th className="text-center py-2 px-3 font-medium">Avg Rate</th>
                   <th className="text-center py-2 px-3 font-medium">vs avg</th>
-                  <th className="text-center py-2 px-3 font-medium">Avg Force</th>
-                  <th className="text-center py-2 px-3 font-medium">vs avg</th>
+                  <th className="text-center py-2 px-3 font-medium">Force vs avg</th>
                   <th className="text-center py-2 px-3 font-medium">Symmetry</th>
                 </tr>
               </thead>
               <tbody>
                 {stats.phases.map((ph, i) => (
                   <tr key={i} className="border-b border-border/50 hover:bg-muted/30 transition-colors">
-                    <td className="py-2.5 pr-4 font-medium text-muted-foreground whitespace-nowrap text-xs">{ph.label}</td>
+                    <td className="py-2.5 pr-4 font-semibold whitespace-nowrap">{ph.label}</td>
+                    <td className="py-2.5 px-3 text-xs text-muted-foreground whitespace-nowrap">{ph.timeRange}</td>
+                    <td className="py-2.5 px-3 text-center font-medium">{ph.durationMin} min</td>
                     <td className="text-center py-2.5 px-3">{ph.strokeCount}</td>
                     <td className="text-center py-2.5 px-3 font-medium">{ph.avgRate > 0 ? `${ph.avgRate} spm` : "—"}</td>
                     <td className="text-center py-2.5 px-3">
