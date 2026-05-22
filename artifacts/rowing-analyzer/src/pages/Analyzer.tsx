@@ -242,8 +242,10 @@ type BoatClass = "1x" | "2x" | "2-" | "2+" | "4-" | "4+" | "4x" | "8+";
 type RowingSide = "port" | "starboard" | "sculling";
 type ScullingOar = "port" | "starboard";
 
-type SpeedSource = "none" | "gps" | "impeller";
-type WeightUnit  = "kg" | "lbs";
+type SpeedSource       = "none" | "gps" | "impeller";
+type WeightUnit        = "kg" | "lbs";
+type SensorForeAft     = "stern" | "center-fa" | "bow";
+type SensorLateral     = "port" | "center-lat" | "starboard";
 
 interface BoatConfig {
   boatClass: BoatClass;
@@ -257,6 +259,9 @@ interface BoatConfig {
   weightUnit: WeightUnit;
   boatWeight?: number;        // hull weight in selected unit
   rowerWeight?: number;       // athlete (or total crew) weight in selected unit
+  // Boat accelerometer mounting position
+  sensorForeAft: SensorForeAft;   // bow-stern axis position
+  sensorLateral: SensorLateral;   // port-starboard axis position
 }
 
 const BOAT_CLASSES: { value: BoatClass; label: string; seats: number; forcedSide?: RowingSide }[] = [
@@ -283,6 +288,8 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   scullingOar: "port",
   speedSource: "none",
   weightUnit: "kg",
+  sensorForeAft: "center-fa",
+  sensorLateral: "center-lat",
 };
 
 function boatConfigLabel(cfg: BoatConfig): string {
@@ -299,7 +306,10 @@ function boatConfigLabel(cfg: BoatConfig): string {
   const weightLabel = (cfg.boatWeight || cfg.rowerWeight)
     ? ` · ${cfg.boatWeight ?? "?"}${wt} boat + ${cfg.rowerWeight ?? "?"}${wt} rower`
     : "";
-  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}${speedLabel}${weightLabel}`;
+  const faLabel = cfg.sensorForeAft === "bow" ? "bow-side" : cfg.sensorForeAft === "stern" ? "stern-side" : "";
+  const latLabel = cfg.sensorLateral === "port" ? "port-side" : cfg.sensorLateral === "starboard" ? "starboard-side" : "";
+  const mountLabel = (faLabel || latLabel) ? ` · sensor: ${[faLabel, latLabel].filter(Boolean).join(", ") || "center"}` : "";
+  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}${speedLabel}${weightLabel}${mountLabel}`;
 }
 
 /** Total system mass in kg (for drift / drag calculations) */
@@ -1075,6 +1085,88 @@ export default function Analyzer() {
               </div>
             )}
           </div>
+        </div>
+
+        {/* ── Boat sensor mounting position ────────────────────────────────── */}
+        <div className="border-t pt-4 space-y-3">
+          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat accelerometer position</p>
+
+          {/* Visual boat diagram */}
+          <div className="flex gap-6 flex-wrap items-start">
+
+            {/* Fore-aft (bow ↔ stern) */}
+            <div className="space-y-1.5">
+              <p className="text-xs text-muted-foreground">Fore / aft</p>
+              <div className="flex flex-col gap-1.5">
+                {([
+                  { value: "bow",       label: "Closer to bow" },
+                  { value: "center-fa", label: "Midship / center" },
+                  { value: "stern",     label: "Closer to stern" },
+                ] as { value: SensorForeAft; label: string }[]).map(opt => (
+                  <button key={opt.value}
+                    onClick={() => setBoatConfig(prev => ({ ...prev, sensorForeAft: opt.value }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors text-left ${
+                      boatConfig.sensorForeAft === opt.value
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Lateral (port ↔ starboard) */}
+            <div className="space-y-1.5">
+              <p className="text-xs text-muted-foreground">Port / starboard</p>
+              <div className="flex flex-col gap-1.5">
+                {([
+                  { value: "port",       label: "Port side (left)" },
+                  { value: "center-lat", label: "Centre-line" },
+                  { value: "starboard",  label: "Starboard side (right)" },
+                ] as { value: SensorLateral; label: string }[]).map(opt => (
+                  <button key={opt.value}
+                    onClick={() => setBoatConfig(prev => ({ ...prev, sensorLateral: opt.value }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors text-left ${
+                      boatConfig.sensorLateral === opt.value
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Mini diagram */}
+            <div className="flex flex-col items-center gap-1 select-none">
+              <p className="text-xs text-muted-foreground mb-0.5">Preview</p>
+              <svg viewBox="0 0 80 180" width={56} height={126} className="overflow-visible">
+                {/* Boat hull outline — narrow at bow, wide at stern */}
+                <path d="M40,6 C48,6 58,30 60,80 C60,130 55,168 40,174 C25,168 20,130 20,80 C22,30 32,6 40,6 Z"
+                  fill="none" stroke="hsl(var(--border))" strokeWidth="2" />
+                {/* Bow label */}
+                <text x="40" y="2" textAnchor="middle" fontSize="7" fill="hsl(var(--muted-foreground))">BOW</text>
+                {/* Stern label */}
+                <text x="40" y="182" textAnchor="middle" fontSize="7" fill="hsl(var(--muted-foreground))">STERN</text>
+                {/* Port / Stbd labels */}
+                <text x="5" y="90" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">P</text>
+                <text x="75" y="90" textAnchor="middle" fontSize="6" fill="hsl(var(--muted-foreground))">S</text>
+                {/* Sensor dot */}
+                <circle
+                  cx={boatConfig.sensorLateral === "port" ? 28 : boatConfig.sensorLateral === "starboard" ? 52 : 40}
+                  cy={boatConfig.sensorForeAft === "bow" ? 40 : boatConfig.sensorForeAft === "stern" ? 148 : 90}
+                  r="5"
+                  fill="hsl(var(--primary))"
+                  stroke="hsl(var(--primary-foreground))"
+                  strokeWidth="1.5"
+                />
+              </svg>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Off-centre mounting introduces pitch/roll crosstalk into the surge axis — recording the position allows the analyser to flag affected data.
+          </p>
         </div>
 
         <p className="text-xs text-muted-foreground border-t pt-3">
