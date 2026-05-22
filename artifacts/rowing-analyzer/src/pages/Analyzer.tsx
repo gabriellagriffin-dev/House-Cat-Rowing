@@ -285,11 +285,14 @@ type WeightUnit        = "kg" | "lbs";
 type SensorForeAft     = "stern" | "center-fa" | "bow";
 type SensorLateral     = "port" | "center-lat" | "starboard";
 
+type RiggerPosition = "stern" | "bow";
+
 interface BoatConfig {
   boatClass: BoatClass;
   seatNumber: number;         // 1 = stroke (stern), N = bow
   side: RowingSide;
   scullingOar?: ScullingOar;  // which oar the accelerometer is on (sculling only)
+  riggerPosition: RiggerPosition; // stern-rigger (standard) or bow-rigger — sweep only
   // Speed measurement
   speedSource: SpeedSource;
   impellerNumber?: number;    // NK SpeedCoach impeller calibration constant
@@ -324,6 +327,7 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   seatNumber: 1,
   side: "sculling",
   scullingOar: "port",
+  riggerPosition: "stern",
   speedSource: "none",
   weightUnit: "kg",
   sensorForeAft: "center-fa",
@@ -336,7 +340,7 @@ function boatConfigLabel(cfg: BoatConfig): string {
     cfg.seatNumber === (bc?.seats ?? 1) ? "Bow" : `Seat ${cfg.seatNumber}`;
   const sideLabel = cfg.side === "sculling"
     ? `Sculling — ${cfg.scullingOar === "port" ? "Port (left)" : "Starboard (right)"} oar sensor`
-    : cfg.side === "port" ? "Port blade" : "Starboard blade";
+    : `${cfg.side === "port" ? "Port" : "Starboard"} blade · ${cfg.riggerPosition === "bow" ? "Bow rigger" : "Stern rigger"}`;
   const speedLabel = cfg.speedSource === "gps" ? " · GPS speed"
     : cfg.speedSource === "impeller" ? ` · Impeller #${cfg.impellerNumber ?? "?"}`
     : "";
@@ -662,8 +666,12 @@ export default function Analyzer() {
 
         const rawCatch  = toAngleDeg(catchPt[primaryKey]);
         const rawFinish = toAngleDeg(finishPt[primaryKey]);
-        strokes[si].catchAngle  = Math.round(rawCatch  * 10) / 10;
-        strokes[si].finishAngle = Math.round(rawFinish * 10) / 10;
+        // Bow-rigged boats have the oarlock on the bow side of the seat, so the
+        // oar sweeps in the opposite direction relative to a stern-rigged boat —
+        // swap catch and finish labels so angles are reported from the rower's perspective.
+        const isBowRigger = boatConfig.side !== "sculling" && boatConfig.riggerPosition === "bow";
+        strokes[si].catchAngle  = Math.round((isBowRigger ? rawFinish : rawCatch)  * 10) / 10;
+        strokes[si].finishAngle = Math.round((isBowRigger ? rawCatch  : rawFinish) * 10) / 10;
         strokes[si].arcDeg      = Math.round(Math.abs(rawFinish - rawCatch) * 10) / 10;
       }
     }
@@ -1088,6 +1096,29 @@ export default function Analyzer() {
                         : "bg-background border-border text-foreground hover:border-primary/60"
                     }`}>
                     {side === "port" ? "Port (left)" : "Starboard (right)"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!isScullOnly && (
+            <div>
+              <p className="text-xs text-muted-foreground mb-1 font-medium uppercase tracking-wide">Rigger type</p>
+              <p className="text-xs text-muted-foreground mb-2">Affects which end of the stroke is labelled catch vs finish.</p>
+              <div className="flex gap-2">
+                {([
+                  { value: "stern", label: "Stern rigger", desc: "Standard — rigger behind the rower" },
+                  { value: "bow",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
+                ] as { value: RiggerPosition; label: string; desc: string }[]).map(opt => (
+                  <button key={opt.value}
+                    onClick={() => setBoatConfig(prev => ({ ...prev, riggerPosition: opt.value }))}
+                    title={opt.desc}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      boatConfig.riggerPosition === opt.value
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}>
+                    {opt.label}
                   </button>
                 ))}
               </div>
