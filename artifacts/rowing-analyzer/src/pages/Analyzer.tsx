@@ -33,6 +33,9 @@ interface Stroke {
   peakForce: number;
   symmetry: number;
   instantSpm: number; // 60 / duration
+  catchAngle: number;  // estimated oar angle at blade entry (°)
+  finishAngle: number; // estimated oar angle at blade exit (°)
+  arcDeg: number;      // total arc swept = |finish - catch| (°)
 }
 
 interface RestSegment { start: number; end: number; }
@@ -417,12 +420,76 @@ export default function Analyzer() {
           strokeNumber: strokes.length + 1,
           time: d.time, duration: dur, peakForce: d.s1magAvg,
           symmetry: sym, instantSpm: instSpm,
+          catchAngle: 0, finishAngle: 0, arcDeg: 0,
         });
         lastT = d.time;
       }
     }
 
     const avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
+
+    // ── Catch / Finish angle estimation ──────────────────────────────────────
+    // Use the oar sensor (s2) axis with the highest range across the session —
+    // that axis tracks the pendulum swing most faithfully.
+    {
+      const s2xRange = Math.max(...data.map(d => d.s2x)) - Math.min(...data.map(d => d.s2x));
+      const s2yRange = Math.max(...data.map(d => d.s2y)) - Math.min(...data.map(d => d.s2y));
+      const s2zRange = Math.max(...data.map(d => d.s2z)) - Math.min(...data.map(d => d.s2z));
+      type S2Key = "s2x" | "s2y" | "s2z";
+      const s2Keys: S2Key[] = ["s2x", "s2y", "s2z"];
+      const primaryKey = s2Keys[[s2xRange, s2yRange, s2zRange].indexOf(Math.max(s2xRange, s2yRange, s2zRange))];
+      const ANGLE_G = 9.81;
+      const catchBaseline = strokeThr * 0.4; // below this = outside drive
+      const toAngleDeg = (v: number) =>
+        Math.asin(Math.max(-1, Math.min(1, v / ANGLE_G))) * (180 / Math.PI);
+
+      for (let si = 0; si < strokes.length; si++) {
+        const stroke = strokes[si];
+        const prevT  = si > 0 ? strokes[si - 1].time : Math.max(0, stroke.time - 3.5);
+        const period = stroke.time - prevT;
+        if (period <= 0) continue;
+
+        const nextPeriod = si < strokes.length - 1 ? strokes[si + 1].time - stroke.time : period;
+
+        // Catch: first rising-edge sample where boat accel exceeds baseline
+        const catchWinStart  = stroke.time - period * 0.70;
+        const catchWinEnd    = stroke.time - period * 0.05;
+        const catchPt = data.find(d =>
+          d.time >= catchWinStart && d.time <= catchWinEnd && d.s1mag >= catchBaseline
+        ) ?? data.find(d => d.time >= catchWinStart && d.time <= catchWinEnd);
+
+        // Finish: last above-baseline sample just after the stroke peak
+        const finishWinStart = stroke.time + period * 0.03;
+        const finishWinEnd   = stroke.time + nextPeriod * 0.45;
+        const finishAbove = data.filter(d =>
+          d.time >= finishWinStart && d.time <= finishWinEnd && d.s1mag >= catchBaseline
+        );
+        const finishPt = finishAbove.length > 0
+          ? finishAbove[finishAbove.length - 1]
+          : data.filter(d => d.time >= finishWinStart && d.time <= finishWinEnd).at(-1);
+
+        if (!catchPt || !finishPt) continue;
+
+        const rawCatch  = toAngleDeg(catchPt[primaryKey]);
+        const rawFinish = toAngleDeg(finishPt[primaryKey]);
+        strokes[si].catchAngle  = Math.round(rawCatch  * 10) / 10;
+        strokes[si].finishAngle = Math.round(rawFinish * 10) / 10;
+        strokes[si].arcDeg      = Math.round(Math.abs(rawFinish - rawCatch) * 10) / 10;
+      }
+    }
+
+    const validAngleStrokes = strokes.filter(s => s.arcDeg > 0);
+    const avgCatchAngle  = validAngleStrokes.length > 0
+      ? Math.round(meanOf(validAngleStrokes.map(s => s.catchAngle)) * 10) / 10 : 0;
+    const avgFinishAngle = validAngleStrokes.length > 0
+      ? Math.round(meanOf(validAngleStrokes.map(s => s.finishAngle)) * 10) / 10 : 0;
+    const avgArcDeg      = validAngleStrokes.length > 0
+      ? Math.round(meanOf(validAngleStrokes.map(s => s.arcDeg)) * 10) / 10 : 0;
+    const arcCVPct = (() => {
+      const arcs = validAngleStrokes.map(s => s.arcDeg);
+      const m = meanOf(arcs); const s = stdOf(arcs, m);
+      return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
+    })();
 
     // ── Instantaneous SPM chart (per-stroke) ──
     // Rolling 5-stroke average for smoothness
@@ -676,6 +743,7 @@ export default function Analyzer() {
       forceByStroke, symByStroke, spmDistribution, steadyPct,
       popupCount, popupEvents, insights,
       phases, deviationGroups,
+      avgCatchAngle, avgFinishAngle, avgArcDeg, arcCVPct,
     };
   }, [data]);
 
@@ -953,6 +1021,44 @@ export default function Analyzer() {
               <CardContent className="p-4">
                 <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
                 <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{icon}{value}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        {/* ── Catch / Finish Angle Cards ── */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {[
+            {
+              label: "Avg Catch Angle",
+              value: `${stats.avgCatchAngle.toFixed(1)}°`,
+              sub: "Oar angle at blade entry",
+              color: "text-[hsl(var(--chart-1))]",
+            },
+            {
+              label: "Avg Finish Angle",
+              value: `${stats.avgFinishAngle.toFixed(1)}°`,
+              sub: "Oar angle at blade exit",
+              color: "text-[hsl(var(--chart-2))]",
+            },
+            {
+              label: "Avg Arc",
+              value: `${stats.avgArcDeg.toFixed(1)}°`,
+              sub: "Total sweep per stroke",
+              color: "text-primary",
+            },
+            {
+              label: "Arc Consistency",
+              value: `${stats.arcCVPct.toFixed(1)}% CV`,
+              sub: stats.arcCVPct < 8 ? "Very consistent" : stats.arcCVPct < 15 ? "Moderate" : "Variable",
+              color: stats.arcCVPct < 8 ? "text-green-600 dark:text-green-400" : stats.arcCVPct < 15 ? "text-orange-500" : "text-red-500",
+            },
+          ].map(({ label, value, sub, color }) => (
+            <Card key={label}>
+              <CardContent className="p-4">
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
+                <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{value}</p>
                 <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
               </CardContent>
             </Card>
@@ -1347,6 +1453,69 @@ export default function Analyzer() {
             </div>
           </CardContent>
         </Card>
+
+        {/* ── Catch & Finish Angles Over Time ── */}
+        {stats.strokes.some(s => s.arcDeg > 0) && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Catch &amp; Finish Angles Per Stroke</CardTitle>
+              <CardDescription>
+                Estimated oar angles derived from the {label2} sensor's primary swing axis.
+                Angles are relative — the absolute zero depends on sensor mounting orientation.
+                Arc = |finish&nbsp;−&nbsp;catch|.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart
+                    data={stats.strokes.filter(s => s.arcDeg > 0)}
+                    margin={{ top: 5, right: 10, left: 0, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis
+                      dataKey="time" type="number" domain={["dataMin","dataMax"]}
+                      tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "°", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                    />
+                    <Tooltip
+                      contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      formatter={(v: number, name: string) => [
+                        `${v.toFixed(1)}°`,
+                        name === "catchAngle" ? "Catch" : name === "finishAngle" ? "Finish" : "Arc",
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11 }} formatter={v => v === "catchAngle" ? "Catch" : v === "finishAngle" ? "Finish" : "Arc"} />
+                    {stats.restSegments.map((seg, i) => (
+                      <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                    ))}
+                    <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeOpacity={0.5} />
+                    <Scatter dataKey="catchAngle"  name="catchAngle"  fill={CHART_COLORS.blue}   fillOpacity={0.45} isAnimationActive={false} />
+                    <Scatter dataKey="finishAngle" name="finishAngle" fill={CHART_COLORS.purple} fillOpacity={0.45} isAnimationActive={false} />
+                    <Line   dataKey="arcDeg"       name="arcDeg"      stroke={CHART_COLORS.orange} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="flex items-center gap-5 mt-2 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#0079F2] opacity-70" /> Catch (°)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#795EFF] opacity-70" /> Finish (°)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-3 h-0.5 bg-[#FF8A00]" /> Arc (°)
+                </span>
+                <span className="ml-auto">Avg arc: {stats.avgArcDeg.toFixed(1)}° · CV: {stats.arcCVPct.toFixed(1)}%</span>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {/* ── 60 s bucket SPM overview ── */}
         <Card>
