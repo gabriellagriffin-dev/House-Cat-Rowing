@@ -1,0 +1,31 @@
+kind = "data-app"
+previewPath = "/"
+title = "Rowing Data Analyzer"
+version = "1.0.0"
+id = "artifacts/rowing-analyzer"
+router = "path"
+
+[[integratedSkills]]
+name = "data-visualization"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18604
+
+[services.development]
+run = "pnpm --filter @workspace/rowing-analyzer run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/rowing-analyzer", "run", "build" ]
+publicDir = "artifacts/rowing-analyzer/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18604"
+BASE_PATH = "/"
