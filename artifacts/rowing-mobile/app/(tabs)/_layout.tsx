@@ -12,6 +12,10 @@ import { useColors } from "@/hooks/useColors";
 function NativeTabLayout() {
   return (
     <NativeTabs>
+      <NativeTabs.Trigger name="start-row">
+        <Icon sf={{ default: "figure.rowing", selected: "figure.rowing" }} />
+        <Label>Start Row</Label>
+      </NativeTabs.Trigger>
       <NativeTabs.Trigger name="index">
         <Icon sf={{ default: "list.bullet", selected: "list.bullet.fill" }} />
         <Label>Sessions</Label>
@@ -62,15 +66,30 @@ function ClassicTabLayout() {
             />
           ) : isWeb ? (
             <View
-              style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: colors.background },
+              ]}
             />
           ) : null,
         tabBarLabelStyle: {
           fontFamily: "Inter_500Medium",
-          fontSize: 11,
+          fontSize: 10,
         },
       }}
     >
+      <Tabs.Screen
+        name="start-row"
+        options={{
+          title: "Start Row",
+          tabBarIcon: ({ color }) =>
+            isIOS ? (
+              <SymbolView name="figure.rowing" tintColor={color} size={22} />
+            ) : (
+              <Feather name="play-circle" size={20} color={color} />
+            ),
+        }}
+      />
       <Tabs.Screen
         name="index"
         options={{

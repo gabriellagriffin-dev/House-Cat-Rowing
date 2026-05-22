@@ -58,6 +58,7 @@
   "dependencies": {
     "expo-document-picker": "^14.0.8",
     "expo-file-system": "^19.0.22",
+    "react-native-ble-plx": "^3.5.1",
     "xlsx": "^0.18.5"
   }
 }

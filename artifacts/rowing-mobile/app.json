@@ -14,9 +14,22 @@
       "backgroundColor": "#f5f7fa"
     },
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Rowing Analyzer uses Bluetooth to connect to WitMotion accelerometers, NK Stroke Coach, and Garmin heart rate monitor for live stroke analysis.",
+        "NSBluetoothPeripheralUsageDescription": "Rowing Analyzer uses Bluetooth to connect to rowing sensors."
+      }
     },
-    "android": {},
+    "android": {
+      "permissions": [
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION"
+      ]
+    },
     "web": {
       "favicon": "./assets/images/icon.png"
     },
