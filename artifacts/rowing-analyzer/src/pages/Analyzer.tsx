@@ -458,14 +458,72 @@ export default function Analyzer() {
     // Popup detection: a "popup" = 3+ consecutive strokes above 24 spm
     let popupCount = 0, popupStrokeCount = 0;
     let popupRun = 0;
+    const popupEvents: { startTime: number; endTime: number; strokeCount: number; avgSpm: number; peakSpm: number }[] = [];
+    let popupBuffer: Stroke[] = [];
     for (const s of strokes) {
-      if (s.instantSpm > 24) { popupRun++; popupStrokeCount++; }
+      if (s.instantSpm > 24) { popupRun++; popupStrokeCount++; popupBuffer.push(s); }
       else {
-        if (popupRun >= 3) popupCount++;
-        popupRun = 0;
+        if (popupRun >= 3) {
+          popupCount++;
+          const avgSpm = popupBuffer.reduce((a, x) => a + x.instantSpm, 0) / popupBuffer.length;
+          const peakSpm = Math.max(...popupBuffer.map(x => x.instantSpm));
+          popupEvents.push({ startTime: popupBuffer[0].time, endTime: popupBuffer[popupBuffer.length-1].time, strokeCount: popupBuffer.length, avgSpm, peakSpm });
+        }
+        popupRun = 0; popupBuffer = [];
       }
     }
-    if (popupRun >= 3) popupCount++;
+    if (popupRun >= 3) {
+      popupCount++;
+      const avgSpm = popupBuffer.reduce((a, x) => a + x.instantSpm, 0) / popupBuffer.length;
+      const peakSpm = Math.max(...popupBuffer.map(x => x.instantSpm));
+      popupEvents.push({ startTime: popupBuffer[0].time, endTime: popupBuffer[popupBuffer.length-1].time, strokeCount: popupBuffer.length, avgSpm, peakSpm });
+    }
+
+    // ── Session phases (active time divided into up to 10 blocks) ──
+    const PHASE_TARGET_SEC = 600; // aim for ~10-min phases
+    const numPhases = Math.max(1, Math.min(10, Math.round(totalActiveTime / PHASE_TARGET_SEC)));
+    const phaseSize = totalDuration / numPhases;
+    const phases = Array.from({ length: numPhases }, (_, i) => {
+      const ps = i * phaseSize, pe = ps + phaseSize;
+      const ph = strokes.filter(s => s.time >= ps && s.time < pe);
+      const phSpm  = ph.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
+      const phForce = ph.map(s => s.peakForce);
+      const phSym   = ph.map(s => s.symmetry * 100);
+      const avgRate  = phSpm.length  > 0 ? meanOf(phSpm)   : 0;
+      const avgForce = phForce.length > 0 ? meanOf(phForce) : 0;
+      const avgSym   = phSym.length  > 0 ? meanOf(phSym)   : 0;
+      const forceVsSession = forceMean > 0 ? ((avgForce - forceMean) / forceMean) * 100 : 0;
+      const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
+      return {
+        label: `${formatTime(ps)}–${formatTime(pe)}`,
+        startTime: ps, endTime: pe,
+        strokeCount: ph.length,
+        avgRate:  Math.round(avgRate * 10) / 10,
+        avgForce: Math.round(avgForce * 1000) / 1000,
+        avgSym:   Math.round(avgSym * 10) / 10,
+        forceVsSession: Math.round(forceVsSession * 10) / 10,
+        rateDelta: Math.round(rateDelta * 10) / 10,
+      };
+    });
+
+    // ── Deviation analysis: inside vs outside 18–22 band ──
+    const bandIn    = strokes.slice(1).filter(s => s.instantSpm >= 18 && s.instantSpm <= 22);
+    const bandBelow = strokes.slice(1).filter(s => s.instantSpm > 0 && s.instantSpm < 18);
+    const bandAbove = strokes.slice(1).filter(s => s.instantSpm > 22);
+    const deviationGroups = [
+      { label: "< 18 spm", strokes: bandBelow, color: CHART_COLORS.gray },
+      { label: "18–22 spm (target)", strokes: bandIn, color: CHART_COLORS.blue },
+      { label: "> 22 spm", strokes: bandAbove, color: CHART_COLORS.orange },
+    ].map(g => ({
+      label: g.label,
+      color: g.color,
+      count: g.strokes.length,
+      pct: activeSpmVals.length > 0 ? Math.round(g.strokes.length / activeSpmVals.length * 100) : 0,
+      avgForce: g.strokes.length > 0 ? meanOf(g.strokes.map(s => s.peakForce)) : 0,
+      avgSym:   g.strokes.length > 0 ? meanOf(g.strokes.map(s => s.symmetry * 100)) : 0,
+      forceVsSession: g.strokes.length > 0 && forceMean > 0
+        ? ((meanOf(g.strokes.map(s => s.peakForce)) - forceMean) / forceMean) * 100 : 0,
+    }));
 
     // SPM distribution
     const SPM_BANDS = [
@@ -552,7 +610,8 @@ export default function Analyzer() {
       // consistency
       spmCV, forceCV, avgSymmetry, forceTrendPct, symTrendPct,
       forceByStroke, symByStroke, spmDistribution, steadyPct,
-      popupCount, insights,
+      popupCount, popupEvents, insights,
+      phases, deviationGroups,
     };
   }, [data]);
 
@@ -740,6 +799,172 @@ export default function Analyzer() {
             </span>
           </div>
         )}
+
+        {/* ── Session Phase Breakdown ── */}
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Session Phase Breakdown</CardTitle>
+            <CardDescription>
+              Session divided into {stats.phases.length} phases of ~{Math.round(stats.totalActiveTime / stats.phases.length / 60)} min each.
+              Force and symmetry show deviation from your session average.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
+                  <th className="text-left py-2 pr-4 font-medium">Phase</th>
+                  <th className="text-center py-2 px-3 font-medium">Strokes</th>
+                  <th className="text-center py-2 px-3 font-medium">Avg Rate</th>
+                  <th className="text-center py-2 px-3 font-medium">vs avg</th>
+                  <th className="text-center py-2 px-3 font-medium">Avg Force</th>
+                  <th className="text-center py-2 px-3 font-medium">vs avg</th>
+                  <th className="text-center py-2 px-3 font-medium">Symmetry</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.phases.map((ph, i) => (
+                  <tr key={i} className="border-b border-border/50 hover:bg-muted/30 transition-colors">
+                    <td className="py-2.5 pr-4 font-medium text-muted-foreground whitespace-nowrap text-xs">{ph.label}</td>
+                    <td className="text-center py-2.5 px-3">{ph.strokeCount}</td>
+                    <td className="text-center py-2.5 px-3 font-medium">{ph.avgRate > 0 ? `${ph.avgRate} spm` : "—"}</td>
+                    <td className="text-center py-2.5 px-3">
+                      {ph.avgRate > 0 ? (
+                        <span className={`text-xs font-medium ${
+                          Math.abs(ph.rateDelta) < 0.5 ? "text-muted-foreground" :
+                          ph.rateDelta > 0 ? "text-orange-500" : "text-blue-500"
+                        }`}>
+                          {ph.rateDelta > 0 ? "+" : ""}{ph.rateDelta.toFixed(1)}
+                        </span>
+                      ) : "—"}
+                    </td>
+                    <td className="text-center py-2.5 px-3 font-mono text-xs">{ph.avgForce > 0 ? ph.avgForce.toFixed(3) : "—"}</td>
+                    <td className="text-center py-2.5 px-3">
+                      {ph.avgForce > 0 ? (
+                        <span className={`text-xs font-medium px-1.5 py-0.5 rounded ${
+                          Math.abs(ph.forceVsSession) < 3  ? "text-muted-foreground" :
+                          ph.forceVsSession > 0 ? "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/30" :
+                                                  "text-red-500 bg-red-50 dark:bg-red-950/30"
+                        }`}>
+                          {ph.forceVsSession > 0 ? "+" : ""}{ph.forceVsSession.toFixed(1)}%
+                        </span>
+                      ) : "—"}
+                    </td>
+                    <td className="text-center py-2.5 px-3">
+                      {ph.avgSym > 0 ? (
+                        <span className={`text-xs font-medium ${
+                          ph.avgSym >= 85 ? "text-green-600 dark:text-green-400" :
+                          ph.avgSym >= 70 ? "text-orange-500" : "text-red-500"
+                        }`}>{ph.avgSym.toFixed(1)}%</span>
+                      ) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+
+        {/* ── Deviation Analysis + Popup Log ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+          {/* Deviation Analysis */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">What Changes When You Leave the Band</CardTitle>
+              <CardDescription>
+                Force and symmetry compared between strokes inside and outside 18–22 spm.
+                Are your popups more powerful? Do slow strokes hurt your balance?
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                {stats.deviationGroups.map(g => (
+                  <div key={g.label} className="rounded-lg border p-4">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-sm font-semibold">{g.label}</span>
+                      <span className="text-xs text-muted-foreground bg-muted rounded px-2 py-0.5">{g.count} strokes ({g.pct}%)</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <p className="text-xs text-muted-foreground mb-0.5">Avg Force</p>
+                        <p className="font-mono text-sm font-medium">{g.avgForce > 0 ? g.avgForce.toFixed(3) : "—"}</p>
+                        {g.avgForce > 0 && (
+                          <p className={`text-xs mt-0.5 font-medium ${
+                            Math.abs(g.forceVsSession) < 2 ? "text-muted-foreground" :
+                            g.forceVsSession > 0 ? "text-green-600 dark:text-green-400" : "text-red-500"
+                          }`}>
+                            {g.forceVsSession > 0 ? "+" : ""}{g.forceVsSession.toFixed(1)}% vs session avg
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <p className="text-xs text-muted-foreground mb-0.5">Avg Symmetry</p>
+                        <p className={`text-sm font-medium ${
+                          g.avgSym >= 85 ? "text-green-600 dark:text-green-400" :
+                          g.avgSym >= 70 ? "text-orange-500" : "text-red-500"
+                        }`}>{g.avgSym > 0 ? `${g.avgSym.toFixed(1)}%` : "—"}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Popup Log */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Popup Log</CardTitle>
+              <CardDescription>
+                {stats.popupEvents.length === 0
+                  ? "No popup sequences detected (3+ consecutive strokes above 24 spm)."
+                  : `${stats.popupEvents.length} popup sequence${stats.popupEvents.length !== 1 ? "s" : ""} detected — exact timing and intensity.`}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {stats.popupEvents.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground text-sm">
+                  No popups in this session.
+                </div>
+              ) : (
+                <div className="rounded-md border overflow-auto max-h-[320px]">
+                  <table className="w-full text-sm">
+                    <thead className="sticky top-0 bg-card z-10">
+                      <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
+                        <th className="text-left py-2 px-3 font-medium">#</th>
+                        <th className="text-left py-2 px-3 font-medium">Start</th>
+                        <th className="text-center py-2 px-3 font-medium">Duration</th>
+                        <th className="text-center py-2 px-3 font-medium">Strokes</th>
+                        <th className="text-center py-2 px-3 font-medium">Avg spm</th>
+                        <th className="text-right py-2 px-3 font-medium">Peak spm</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stats.popupEvents.map((ev, i) => (
+                        <tr key={i} className="border-b border-border/50 hover:bg-muted/30 transition-colors">
+                          <td className="py-2.5 px-3 text-muted-foreground">{i + 1}</td>
+                          <td className="py-2.5 px-3 font-medium">{formatTime(ev.startTime)}</td>
+                          <td className="py-2.5 px-3 text-center text-muted-foreground">
+                            {(ev.endTime - ev.startTime).toFixed(1)}s
+                          </td>
+                          <td className="py-2.5 px-3 text-center">{ev.strokeCount}</td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span className="font-medium text-orange-500">{ev.avgSpm.toFixed(1)}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <span className="font-bold text-red-500">{ev.peakSpm.toFixed(1)}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+        </div>
 
         {/* ── STROKE RATE PER MINUTE — primary chart ── */}
         <Card>
