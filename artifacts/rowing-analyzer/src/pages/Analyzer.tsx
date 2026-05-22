@@ -1,10 +1,11 @@
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import * as XLSX from "xlsx";
+import { parseFitFile, type FitMeta } from "@/lib/parseFit";
 import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
@@ -368,6 +369,7 @@ interface SessionRecord {
   data: DataPoint[];
   deviceLabels: [string, string];
   boatConfig: BoatConfig;
+  fitMeta?: FitMeta;
   summary: {
     duration: number;
     strokeCount: number;
@@ -413,6 +415,9 @@ export default function Analyzer() {
   const [teamInfo, setTeamInfo]               = useState<ApiTeamInfo | null>(null);
   const [teamSessions, setTeamSessions]       = useState<ApiSession[]>([]);
 
+  // Stable ref so handleFileUpload (defined before saveSessionToAccount) can call it
+  const saveSessionRef = useRef<((s: SessionRecord, v?: "private" | "team") => Promise<void>) | null>(null);
+
   // Derived: which boat class info is selected
   const activeBCInfo = BOAT_CLASSES.find(b => b.value === boatConfig.boatClass)!;
   const isScullOnly  = !!activeBCInfo.forcedSide;
@@ -438,6 +443,43 @@ export default function Analyzer() {
     else if ("target" in e && (e.target as HTMLInputElement).files?.length) file = ((e.target as HTMLInputElement).files as FileList)[0];
     if (!file) return;
 
+    // ── FIT file path ─────────────────────────────────────────────────────
+    if (file.name.toLowerCase().endsWith(".fit")) {
+      parseFitFile(file).then(result => {
+        if (result.data.length === 0) {
+          toast({ title: "Error", description: "FIT file contained no record data.", variant: "destructive" });
+          return;
+        }
+        const newSession: SessionRecord = {
+          id: crypto.randomUUID(),
+          fileName: result.fileName,
+          description: workoutDescription.trim(),
+          data: result.data,
+          deviceLabels: result.deviceLabels,
+          boatConfig: { ...boatConfig },
+          fitMeta: result.meta,
+          summary: quickSummary(result.data),
+        };
+        setSessions(prev => [...prev, newSession]);
+        setActiveSessionId(newSession.id);
+        setWorkoutDescription("");
+        const flags = [
+          result.meta.hasHeartRate && "HR",
+          result.meta.hasGps && "GPS",
+          result.meta.hasStrokeRate && "stroke rate",
+        ].filter(Boolean).join(", ");
+        toast({ title: "FIT file imported", description: `${result.fileName}${flags ? ` — ${flags} data` : ""}` });
+        if (isSignedIn) {
+          saveSessionRef.current?.(newSession, "private").catch(() => {});
+        }
+      }).catch(err => {
+        console.error(err);
+        toast({ title: "Error", description: "Could not parse FIT file.", variant: "destructive" });
+      });
+      return;
+    }
+
+    // ── Excel / CSV path ──────────────────────────────────────────────────
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
@@ -483,9 +525,8 @@ export default function Analyzer() {
         setActiveSessionId(newSession.id);
         setWorkoutDescription("");
         toast({ title: "Session loaded", description: `${newSession.fileName} — ${(parsed.length / 1000).toFixed(0)}k data points` });
-        // Auto-save summary to account (raw waveform stays in browser only)
         if (isSignedIn) {
-          saveSessionToAccount(newSession, "private").catch(() => {});
+          saveSessionRef.current?.(newSession, "private").catch(() => {});
         }
       } catch (err) {
         console.error(err);
@@ -493,7 +534,8 @@ export default function Analyzer() {
       }
     };
     reader.readAsBinaryString(file);
-  }, [toast]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast, workoutDescription, boatConfig, isSignedIn]);
 
   // ── Derive active session ─────────────────────────────────────────────────
 
@@ -1024,6 +1066,7 @@ export default function Analyzer() {
       toast({ title: "Save failed", description: e instanceof Error ? e.message : "Try again", variant: "destructive" });
     }
   }, [isSignedIn, toast]);
+  saveSessionRef.current = saveSessionToAccount;
 
   const toggleVisibility = useCallback(async (sessionId: string) => {
     if (!isSignedIn) return;
@@ -1352,20 +1395,31 @@ export default function Analyzer() {
     );
 
     const DropZone = (
-      <div data-testid="upload-dropzone"
-        className={`border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center text-center transition-colors
-          ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
-        onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={handleFileUpload}>
-        <div className="h-12 w-12 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-3">
-          <UploadCloud className="h-6 w-6" />
+      <div className="space-y-3">
+        <div data-testid="upload-dropzone"
+          className={`border-2 border-dashed rounded-xl p-8 flex flex-col items-center justify-center text-center transition-colors
+            ${isDragging ? "border-primary bg-primary/5" : "border-border bg-card"}`}
+          onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleFileUpload}>
+          <div className="h-12 w-12 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-3">
+            <UploadCloud className="h-6 w-6" />
+          </div>
+          <h3 className="text-base font-semibold mb-1">Drag and drop file</h3>
+          <p className="text-sm text-muted-foreground mb-4">Accelerometer: .xlsx / .xls &nbsp;·&nbsp; Fitness tracker: .fit (Garmin, Wahoo, Concept2, Polar)</p>
+          <div className="relative">
+            <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.fit" onChange={handleFileUpload} />
+            <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
+          </div>
         </div>
-        <h3 className="text-base font-semibold mb-1">Drag and drop file</h3>
-        <p className="text-sm text-muted-foreground mb-4">Supports .xlsx and .xls — interleaved (Boat/Oar) or columnar (s1/s2) layouts</p>
-        <div className="relative">
-          <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls" onChange={handleFileUpload} />
-          <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
+        {/* FIT format hint */}
+        <div className="bg-muted/50 rounded-lg px-4 py-3 flex gap-3 items-start">
+          <Activity className="h-4 w-4 text-primary mt-0.5 shrink-0" />
+          <div className="text-xs text-muted-foreground space-y-0.5">
+            <p className="font-medium text-foreground">Syncing from a fitness tracker?</p>
+            <p>Export a <span className="font-medium">.fit</span> file from Garmin Connect, Garmin watch, Wahoo, Concept2 ErgData, or any ANT+/BLE device and upload it here. Heart rate, GPS pace, and stroke rate are extracted automatically.</p>
+            <p className="pt-0.5">Strava sync (automatic) is coming soon.</p>
+          </div>
         </div>
       </div>
     );
@@ -1823,6 +1877,155 @@ export default function Analyzer() {
             {activeSession.description}
           </p>
         )}
+
+        {/* FIT data overlay — shown only for .fit imports */}
+        {activeSession?.fitMeta && (() => {
+          const fm = activeSession.fitMeta!;
+          const formatPace = (per500: number) => {
+            if (!per500 || per500 <= 0) return "—";
+            const m = Math.floor(per500 / 60);
+            const s = Math.round(per500 % 60);
+            return `${m}:${String(s).padStart(2, "0")} /500m`;
+          };
+          return (
+            <div className="space-y-4">
+              {/* Summary badges */}
+              <div className="flex flex-wrap gap-2 items-center">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Fitness tracker data</span>
+                {fm.hasHeartRate && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <HeartPulse className="h-3 w-3" /> Heart rate
+                  </span>
+                )}
+                {fm.hasGps && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <MapPin className="h-3 w-3" /> GPS pace
+                  </span>
+                )}
+                {fm.hasStrokeRate && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <Gauge className="h-3 w-3" /> Stroke rate
+                  </span>
+                )}
+              </div>
+
+              {/* FIT KPI row */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {fm.hasHeartRate && fm.avgHeartRate && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg HR</p>
+                      <p className="text-lg font-bold mt-1 text-red-500">{Math.round(fm.avgHeartRate)} <span className="text-xs font-normal text-muted-foreground">bpm</span></p>
+                      {fm.maxHeartRate && <p className="text-xs text-muted-foreground">Max {Math.round(fm.maxHeartRate)} bpm</p>}
+                    </CardContent>
+                  </Card>
+                )}
+                {fm.avgSpeed && fm.avgSpeed > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Pace</p>
+                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(500 / fm.avgSpeed)}</p>
+                    </CardContent>
+                  </Card>
+                )}
+                {fm.hasStrokeRate && fm.avgCadence && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Stroke Rate</p>
+                      <p className="text-lg font-bold mt-1 text-green-600">{Math.round(fm.avgCadence)} <span className="text-xs font-normal text-muted-foreground">spm</span></p>
+                    </CardContent>
+                  </Card>
+                )}
+                {fm.totalDistance && fm.totalDistance > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance</p>
+                      <p className="text-lg font-bold mt-1 text-primary">{(fm.totalDistance / 1000).toFixed(2)} <span className="text-xs font-normal text-muted-foreground">km</span></p>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+
+              {/* HR over time chart */}
+              {fm.hasHeartRate && fm.hrPoints.length > 1 && (
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-5">
+                    <CardTitle className="text-sm flex items-center gap-1.5"><HeartPulse className="h-4 w-4 text-red-500" /> Heart Rate</CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2 pb-4">
+                    <ResponsiveContainer width="100%" height={140}>
+                      <AreaChart data={fm.hrPoints.filter((_, i) => i % Math.max(1, Math.floor(fm.hrPoints.length / 600)) === 0)}>
+                        <defs>
+                          <linearGradient id="gHr" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#ef4444" stopOpacity={0.25} />
+                            <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" bpm" width={55} />
+                        <Tooltip formatter={(v: number) => [`${Math.round(v)} bpm`, "Heart Rate"]} labelFormatter={v => formatDuration(Number(v))} />
+                        <Area type="monotone" dataKey="hr" stroke="#ef4444" fill="url(#gHr)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Pace over time chart */}
+              {fm.pacePoints.length > 1 && (
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-5">
+                    <CardTitle className="text-sm flex items-center gap-1.5"><MapPin className="h-4 w-4 text-blue-500" /> Pace (per 500 m)</CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2 pb-4">
+                    <ResponsiveContainer width="100%" height={140}>
+                      <AreaChart data={fm.pacePoints.filter((_, i) => i % Math.max(1, Math.floor(fm.pacePoints.length / 600)) === 0)}>
+                        <defs>
+                          <linearGradient id="gPace" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
+                            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis reversed domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" tickFormatter={v => formatPace(v)} width={70} />
+                        <Tooltip formatter={(v: number) => [formatPace(v), "Pace"]} labelFormatter={v => formatDuration(Number(v))} />
+                        <Area type="monotone" dataKey="per500s" stroke="#3b82f6" fill="url(#gPace)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Stroke rate over time chart */}
+              {fm.hasStrokeRate && fm.strokeRatePoints.length > 1 && (
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-5">
+                    <CardTitle className="text-sm flex items-center gap-1.5"><Gauge className="h-4 w-4 text-green-600" /> Stroke Rate</CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2 pb-4">
+                    <ResponsiveContainer width="100%" height={140}>
+                      <AreaChart data={fm.strokeRatePoints.filter((_, i) => i % Math.max(1, Math.floor(fm.strokeRatePoints.length / 600)) === 0)}>
+                        <defs>
+                          <linearGradient id="gSpm" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#16a34a" stopOpacity={0.25} />
+                            <stop offset="95%" stopColor="#16a34a" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" spm" width={52} />
+                        <Tooltip formatter={(v: number) => [`${Math.round(v)} spm`, "Stroke Rate"]} labelFormatter={v => formatDuration(Number(v))} />
+                        <Area type="monotone" dataKey="spm" stroke="#16a34a" fill="url(#gSpm)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          );
+        })()}
 
         {/* KPIs */}
         <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
