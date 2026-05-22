@@ -322,6 +322,7 @@ function systemMassKg(cfg: BoatConfig): number | null {
 interface SessionRecord {
   id: string;
   fileName: string;
+  description: string;
   data: DataPoint[];
   deviceLabels: [string, string];
   boatConfig: BoatConfig;
@@ -356,6 +357,7 @@ export default function Analyzer() {
   const [sessions, setSessions]               = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
+  const [workoutDescription, setWorkoutDescription] = useState<string>("");
   const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends">("upload");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
@@ -420,6 +422,7 @@ export default function Analyzer() {
         const newSession: SessionRecord = {
           id: crypto.randomUUID(),
           fileName: file!.name,
+          description: workoutDescription.trim(),
           data: parsed,
           deviceLabels: detectedLabels,
           boatConfig: { ...boatConfig },
@@ -427,6 +430,7 @@ export default function Analyzer() {
         };
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
+        setWorkoutDescription("");
         toast({ title: "Session loaded", description: `${newSession.fileName} — ${(parsed.length / 1000).toFixed(0)}k data points` });
       } catch (err) {
         console.error(err);
@@ -1233,6 +1237,11 @@ export default function Analyzer() {
           <p className="text-xs text-muted-foreground mt-0.5 truncate">{boatConfigLabel(s.boatConfig)}</p>
         </CardHeader>
         <CardContent className="pt-0">
+          {s.description && (
+            <p className="text-xs text-muted-foreground italic leading-relaxed mb-3 line-clamp-2 border-l-2 border-primary/30 pl-2">
+              {s.description}
+            </p>
+          )}
           <div className="grid grid-cols-3 gap-2 text-center mt-2">
             <div>
               <p className="text-xs text-muted-foreground uppercase tracking-wide">Duration</p>
@@ -1292,6 +1301,21 @@ export default function Analyzer() {
           <p className="text-muted-foreground text-sm">Set up your boat configuration, then upload an accelerometer file.</p>
         </div>
         {BoatConfigPanel}
+        {/* Workout description */}
+        <div className="bg-card border rounded-xl p-5 space-y-2">
+          <label className="text-sm font-semibold text-foreground" htmlFor="workout-desc">
+            Workout description <span className="text-xs font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <textarea
+            id="workout-desc"
+            rows={3}
+            placeholder="e.g. 3×10 min steady state, light wind, felt strong off the catch. Focus: blade depth."
+            value={workoutDescription}
+            onChange={e => setWorkoutDescription(e.target.value)}
+            className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
+          />
+          <p className="text-xs text-muted-foreground">{workoutDescription.length > 0 ? `${workoutDescription.length} characters` : "Describe the session, conditions, or coaching focus."}</p>
+        </div>
         {DropZone}
         <p className="text-xs text-muted-foreground text-center">All processing happens in your browser. No data leaves your device.</p>
       </div>
@@ -1588,6 +1612,13 @@ export default function Analyzer() {
               );
             })()}
           </div>
+        )}
+
+        {/* Workout description */}
+        {activeSession?.description && (
+          <p className="text-sm text-muted-foreground italic border-l-2 border-primary/30 pl-3 leading-relaxed">
+            {activeSession.description}
+          </p>
         )}
 
         {/* KPIs */}
