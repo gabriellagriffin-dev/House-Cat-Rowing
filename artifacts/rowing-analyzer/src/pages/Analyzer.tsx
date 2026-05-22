@@ -60,7 +60,9 @@ const MAX_CHART_POINTS   = 3000;
 const MIN_STROKE_GAP     = 1.5;   // s — safe for up to ~40 spm
 const REST_MIN_DURATION  = 5;     // s of low activity → rest segment
 const REST_MERGE_GAP     = 8;     // s — merge adjacent quiet windows
-const REST_FACTOR        = 0.45;  // fraction of session median → "rest"
+const REST_FACTOR        = 0.40;  // fraction of session median → "rest" (very low accel, boat stopped)
+const DRILL_FACTOR       = 0.68;  // between REST_FACTOR and this → "drill / light paddle"
+const DRILL_MIN_DURATION = 10;    // s minimum to label a drill segment
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -359,41 +361,59 @@ export default function Analyzer() {
       return { ...d, s1magAvg: s1a, s2magAvg: s2a, combinedAvg: (s1a + s2a) / 2 };
     });
 
-    // ── Rest detection (3 s rolling window) ──
-    const actWin  = Math.max(5, Math.round(sampleRate * 3));
-    const sessMed = medianOf(smoothed.map(d => d.combinedAvg));
-    const restThr = sessMed * REST_FACTOR;
+    // ── Rest + Drill detection (3 s rolling window, two thresholds) ──
+    // REST  = boat essentially stopped (local accel < REST_FACTOR  × session median)
+    // DRILL = low but non-zero activity (accel between REST_FACTOR and DRILL_FACTOR × median)
+    // ACTIVE = normal rowing
+    const actWin   = Math.max(5, Math.round(sampleRate * 3));
+    const sessMed  = medianOf(smoothed.map(d => d.s1magAvg)); // boat sensor only — better proxy for boat motion
+    const restThr  = sessMed * REST_FACTOR;
+    const drillThr = sessMed * DRILL_FACTOR;
 
-    const isRest = smoothed.map((_, i, arr) => {
+    // 0 = active, 1 = drill/light, 2 = rest
+    const actLevel = smoothed.map((_, i, arr) => {
       const s = Math.max(0, i - Math.floor(actWin/2));
       const e = Math.min(arr.length, i + Math.floor(actWin/2) + 1);
-      const local = arr.slice(s, e).reduce((a, v) => a + v.combinedAvg, 0) / (e - s);
-      return local < restThr;
+      const local = arr.slice(s, e).reduce((a, v) => a + v.s1magAvg, 0) / (e - s);
+      return local < restThr ? 2 : local < drillThr ? 1 : 0;
     });
 
-    const rawRest: RestSegment[] = [];
-    let segStart: number | null = null;
-    for (let i = 0; i < smoothed.length; i++) {
-      if (isRest[i] && segStart === null) segStart = smoothed[i].time;
-      if (!isRest[i] && segStart !== null) {
-        if (smoothed[i].time - segStart >= REST_MIN_DURATION)
-          rawRest.push({ start: segStart, end: smoothed[i].time });
-        segStart = null;
+    // Helper: build and merge segments for a given minimum activity level
+    const buildSegments = (minLevel: number, minDuration: number): RestSegment[] => {
+      const raw: RestSegment[] = [];
+      let ss: number | null = null;
+      for (let i = 0; i < smoothed.length; i++) {
+        if (actLevel[i] >= minLevel && ss === null) ss = smoothed[i].time;
+        if (actLevel[i] < minLevel && ss !== null) {
+          if (smoothed[i].time - ss >= minDuration) raw.push({ start: ss, end: smoothed[i].time });
+          ss = null;
+        }
       }
-    }
-    if (segStart !== null && smoothed[smoothed.length-1].time - segStart >= REST_MIN_DURATION)
-      rawRest.push({ start: segStart, end: smoothed[smoothed.length-1].time });
+      if (ss !== null && smoothed[smoothed.length-1].time - ss >= minDuration)
+        raw.push({ start: ss, end: smoothed[smoothed.length-1].time });
+      const merged: RestSegment[] = [];
+      for (const seg of raw) {
+        if (merged.length > 0 && seg.start - merged[merged.length-1].end < REST_MERGE_GAP)
+          merged[merged.length-1].end = seg.end;
+        else merged.push({ ...seg });
+      }
+      return merged;
+    };
 
-    const restSegments: RestSegment[] = [];
-    for (const seg of rawRest) {
-      if (restSegments.length > 0 && seg.start - restSegments[restSegments.length-1].end < REST_MERGE_GAP)
-        restSegments[restSegments.length-1].end = seg.end;
-      else restSegments.push({ ...seg });
-    }
+    // restSegments: truly stopped (level 2)
+    // drillSegments: drill/light paddle (level 1, excluding those already in restSegments)
+    const restSegments  = buildSegments(2, REST_MIN_DURATION);
+    const allNonActive  = buildSegments(1, DRILL_MIN_DURATION);
+    const drillSegments = allNonActive.filter(
+      seg => !restSegments.some(r => r.start <= seg.start && r.end >= seg.end)
+    );
 
-    const inRest = (t: number) => restSegments.some(s => t >= s.start && t <= s.end);
-    const totalRestTime = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
-    const totalActiveTime = totalDuration - totalRestTime;
+    const inRest  = (t: number) =>
+      restSegments.some(s => t >= s.start && t <= s.end) ||
+      drillSegments.some(s => t >= s.start && t <= s.end);
+    const totalRestTime  = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
+    const totalDrillTime = drillSegments.reduce((a, s) => a + (s.end - s.start), 0);
+    const totalActiveTime = totalDuration - totalRestTime - totalDrillTime;
 
     // ── Stroke detection ──
     const mean  = smoothed.reduce((a, d) => a + d.s1magAvg, 0) / smoothed.length;
@@ -594,22 +614,24 @@ export default function Analyzer() {
       popupEvents.push({ startTime: popupBuffer[0].time, endTime: popupBuffer[popupBuffer.length-1].time, strokeCount: popupBuffer.length, avgSpm, peakSpm });
     }
 
-    // ── Session pieces: use rest gaps as natural piece boundaries ──
-    // Build a list of active windows (gaps between rest segments)
+    // ── Session pieces: use all non-active boundaries as piece separators ──
+    // allBreaks = rest + drill segments sorted by start time
+    const allBreaks = [...restSegments, ...drillSegments].sort((a, b) => a.start - b.start);
+    const inDrill   = (t: number) => drillSegments.some(s => t >= s.start && t <= s.end);
+
     const activeWindows: { start: number; end: number }[] = [];
     let cursor = 0;
-    for (const rs of restSegments) {
-      if (rs.start - cursor > 15) activeWindows.push({ start: cursor, end: rs.start });
-      cursor = rs.end;
+    for (const br of allBreaks) {
+      if (br.start - cursor > 15) activeWindows.push({ start: cursor, end: br.start });
+      cursor = br.end;
     }
     if (totalDuration - cursor > 15) activeWindows.push({ start: cursor, end: totalDuration });
 
-    // If no rest segments, treat the whole session as one piece
     const rawPieces = activeWindows.length > 0 ? activeWindows : [{ start: 0, end: totalDuration }];
 
-    const MIN_PIECE_STROKES = 5; // ignore tiny warmup/cooldown fragments
-    const phases = rawPieces
-      .map((win, i) => {
+    const MIN_PIECE_STROKES = 5;
+    const rowingPhases = rawPieces
+      .map((win) => {
         const ph = strokes.filter(s => s.time >= win.start && s.time < win.end);
         const phSpm   = ph.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
         const phForce = ph.map(s => s.peakForce);
@@ -621,8 +643,8 @@ export default function Analyzer() {
         const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
         const durationMin = (win.end - win.start) / 60;
         return {
-          pieceNumber: i + 1,
-          label: `Piece ${i + 1}`,
+          segType: "rowing" as const,
+          label: "",
           timeRange: `${formatTime(win.start)}–${formatTime(win.end)}`,
           durationMin: Math.round(durationMin * 10) / 10,
           startTime: win.start, endTime: win.end,
@@ -634,8 +656,36 @@ export default function Analyzer() {
           rateDelta: Math.round(rateDelta * 10) / 10,
         };
       })
-      .filter(ph => ph.strokeCount >= MIN_PIECE_STROKES)
-      .map((ph, i) => ({ ...ph, pieceNumber: i + 1, label: `Piece ${i + 1}` }));
+      .filter(ph => ph.strokeCount >= MIN_PIECE_STROKES);
+
+    // Drill phases
+    const drillPhases = drillSegments
+      .filter(seg => (seg.end - seg.start) >= DRILL_MIN_DURATION)
+      .map(seg => {
+        const durationMin = (seg.end - seg.start) / 60;
+        return {
+          segType: "drill" as const,
+          label: "",
+          timeRange: `${formatTime(seg.start)}–${formatTime(seg.end)}`,
+          durationMin: Math.round(durationMin * 10) / 10,
+          startTime: seg.start, endTime: seg.end,
+          strokeCount: 0,
+          avgRate: 0, avgForce: 0, avgSym: 0, forceVsSession: 0, rateDelta: 0,
+        };
+      });
+
+    // Merge and sort by start time, assign numbered labels per type
+    const allPhasesSorted = [...rowingPhases, ...drillPhases]
+      .sort((a, b) => a.startTime - b.startTime);
+
+    let pieceNum = 0, drillNum = 0;
+    const phases = allPhasesSorted.map(p => {
+      if (p.segType === "rowing") { pieceNum++; return { ...p, label: `Piece ${pieceNum}`, pieceNumber: pieceNum }; }
+      else                        { drillNum++;  return { ...p, label: `Drill ${drillNum}`,  pieceNumber: 0 }; }
+    });
+
+    // Keep inDrill in scope for use below
+    void inDrill;
 
     // ── Deviation analysis: inside vs outside 18–22 band ──
     const bandIn    = strokes.slice(1).filter(s => s.instantSpm >= 18 && s.instantSpm <= 22);
@@ -743,6 +793,7 @@ export default function Analyzer() {
       forceByStroke, symByStroke, spmDistribution, steadyPct,
       popupCount, popupEvents, insights,
       phases, deviationGroups,
+      drillSegments, totalDrillTime,
       avgCatchAngle, avgFinishAngle, avgArcDeg, arcCVPct,
     };
   }, [data]);
@@ -967,7 +1018,7 @@ export default function Analyzer() {
             { label: "Total",    value: formatDuration(stats.duration),              color: "text-primary" },
             { label: "Active",   value: formatDuration(stats.totalActiveTime),       color: "text-[hsl(var(--chart-3))]" },
             { label: "Rest",     value: formatDuration(stats.totalRestTime),         color: "text-muted-foreground",
-              sub: `${stats.restSegments.length} segs` },
+              sub: stats.totalDrillTime > 0 ? `+ ${formatDuration(stats.totalDrillTime)} drill` : `${stats.restSegments.length} segs` },
             { label: "Strokes",  value: stats.strokeCount.toLocaleString(),          color: "text-primary" },
             { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary" },
             { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
@@ -1091,22 +1142,33 @@ export default function Analyzer() {
           </CardContent>
         </Card>
 
-        {stats.restSegments.length > 0 && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground bg-card border rounded-lg px-4 py-2.5">
-            <span className="inline-block w-3 h-3 rounded-sm bg-muted mr-1 shrink-0 border" />
-            <span>
-              <strong>{stats.restSegments.length} rest/drill segment{stats.restSegments.length !== 1 ? "s" : ""}</strong> detected
-              ({formatDuration(stats.totalRestTime)} total) — shaded on all charts. Strokes inside rest windows are excluded.
-            </span>
+        {(stats.restSegments.length > 0 || stats.drillSegments.length > 0) && (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground bg-card border rounded-lg px-4 py-2.5">
+            {stats.restSegments.length > 0 && (
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-3 h-3 rounded-sm bg-muted border shrink-0" />
+                <strong>{stats.restSegments.length} rest segment{stats.restSegments.length !== 1 ? "s" : ""}</strong>
+                ({formatDuration(stats.totalRestTime)}) — boat stopped
+              </span>
+            )}
+            {stats.drillSegments.length > 0 && (
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block w-3 h-3 rounded-sm bg-orange-200 dark:bg-orange-900/40 border border-orange-300 dark:border-orange-700 shrink-0" />
+                <strong>{stats.drillSegments.length} drill segment{stats.drillSegments.length !== 1 ? "s" : ""}</strong>
+                ({formatDuration(stats.totalDrillTime)}) — low-rate / light paddle
+              </span>
+            )}
+            <span className="text-muted-foreground/60">Strokes within both are excluded from performance metrics.</span>
           </div>
         )}
 
         {/* ── Session Phase Breakdown ── */}
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle className="text-base">Piece Breakdown</CardTitle>
+            <CardTitle className="text-base">Session Breakdown</CardTitle>
             <CardDescription>
-              {stats.phases.length} piece{stats.phases.length !== 1 ? "s" : ""} detected using rest gaps as boundaries.
+              {stats.phases.filter(p => p.segType === "rowing").length} rowing piece{stats.phases.filter(p => p.segType === "rowing").length !== 1 ? "s" : ""}
+              {stats.phases.filter(p => p.segType === "drill").length > 0 ? ` + ${stats.phases.filter(p => p.segType === "drill").length} drill segment${stats.phases.filter(p => p.segType === "drill").length !== 1 ? "s" : ""}` : ""} detected.
               Force and rate columns show deviation from your session average.
             </CardDescription>
           </CardHeader>
@@ -1114,7 +1176,7 @@ export default function Analyzer() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
-                  <th className="text-left py-2 pr-4 font-medium">Piece</th>
+                  <th className="text-left py-2 pr-3 font-medium">Segment</th>
                   <th className="text-left py-2 px-3 font-medium">Time</th>
                   <th className="text-center py-2 px-3 font-medium">Duration</th>
                   <th className="text-center py-2 px-3 font-medium">Strokes</th>
@@ -1126,32 +1188,40 @@ export default function Analyzer() {
               </thead>
               <tbody>
                 {stats.phases.map((ph, i) => (
-                  <tr key={i} className="border-b border-border/50 hover:bg-muted/30 transition-colors">
-                    <td className="py-2.5 pr-4 font-semibold whitespace-nowrap">{ph.label}</td>
+                  <tr key={i} className={`border-b border-border/50 transition-colors ${
+                    ph.segType === "drill"
+                      ? "bg-orange-50/50 dark:bg-orange-950/10 hover:bg-orange-50 dark:hover:bg-orange-950/20"
+                      : "hover:bg-muted/30"
+                  }`}>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-0.5 rounded-full ${
+                        ph.segType === "drill"
+                          ? "bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300"
+                          : "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300"
+                      }`}>
+                        {ph.segType === "drill" ? "⚙" : "🚣"} {ph.label}
+                      </span>
+                    </td>
                     <td className="py-2.5 px-3 text-xs text-muted-foreground whitespace-nowrap">{ph.timeRange}</td>
                     <td className="py-2.5 px-3 text-center font-medium">{ph.durationMin} min</td>
-                    <td className="text-center py-2.5 px-3">{ph.strokeCount}</td>
+                    <td className="text-center py-2.5 px-3">{ph.strokeCount > 0 ? ph.strokeCount : "—"}</td>
                     <td className="text-center py-2.5 px-3 font-medium">{ph.avgRate > 0 ? `${ph.avgRate} spm` : "—"}</td>
                     <td className="text-center py-2.5 px-3">
                       {ph.avgRate > 0 ? (
                         <span className={`text-xs font-medium ${
                           Math.abs(ph.rateDelta) < 0.5 ? "text-muted-foreground" :
                           ph.rateDelta > 0 ? "text-orange-500" : "text-blue-500"
-                        }`}>
-                          {ph.rateDelta > 0 ? "+" : ""}{ph.rateDelta.toFixed(1)}
-                        </span>
+                        }`}>{ph.rateDelta > 0 ? "+" : ""}{ph.rateDelta.toFixed(1)}</span>
                       ) : "—"}
                     </td>
                     <td className="text-center py-2.5 px-3 font-mono text-xs">{ph.avgForce > 0 ? ph.avgForce.toFixed(3) : "—"}</td>
                     <td className="text-center py-2.5 px-3">
-                      {ph.avgForce > 0 ? (
+                      {ph.forceVsSession !== 0 && ph.avgForce > 0 ? (
                         <span className={`text-xs font-medium px-1.5 py-0.5 rounded ${
                           Math.abs(ph.forceVsSession) < 3  ? "text-muted-foreground" :
                           ph.forceVsSession > 0 ? "text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/30" :
                                                   "text-red-500 bg-red-50 dark:bg-red-950/30"
-                        }`}>
-                          {ph.forceVsSession > 0 ? "+" : ""}{ph.forceVsSession.toFixed(1)}%
-                        </span>
+                        }`}>{ph.forceVsSession > 0 ? "+" : ""}{ph.forceVsSession.toFixed(1)}%</span>
                       ) : "—"}
                     </td>
                     <td className="text-center py-2.5 px-3">
@@ -1303,7 +1373,10 @@ export default function Analyzer() {
                     ]}
                   />
                   {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                    <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                  ))}
+                  {stats.drillSegments.map((seg, i) => (
+                    <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                   ))}
                   <ReferenceLine y={18} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.7} />
                   <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7} />
@@ -1357,7 +1430,10 @@ export default function Analyzer() {
                       formatter={(v: number, name: string) => [v.toFixed(3), name === "force" ? "Peak force" : "Trend"]}
                     />
                     {stats.restSegments.map((seg, i) => (
-                      <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                      <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                    ))}
+                    {stats.drillSegments.map((seg, i) => (
+                      <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                     ))}
                     <Scatter dataKey="force" name="force" fill={CHART_COLORS.blue} fillOpacity={0.3} isAnimationActive={false} />
                     <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
@@ -1438,7 +1514,10 @@ export default function Analyzer() {
                     formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]}
                   />
                   {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                    <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                  ))}
+                  {stats.drillSegments.map((seg, i) => (
+                    <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                   ))}
                   <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
                   <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.5} />
@@ -1492,7 +1571,10 @@ export default function Analyzer() {
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} formatter={v => v === "catchAngle" ? "Catch" : v === "finishAngle" ? "Finish" : "Arc"} />
                     {stats.restSegments.map((seg, i) => (
-                      <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                      <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                    ))}
+                    {stats.drillSegments.map((seg, i) => (
+                      <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                     ))}
                     <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeOpacity={0.5} />
                     <Scatter dataKey="catchAngle"  name="catchAngle"  fill={CHART_COLORS.blue}   fillOpacity={0.45} isAnimationActive={false} />
@@ -1541,7 +1623,10 @@ export default function Analyzer() {
                     formatter={(v: number) => [`${v} spm`, "Avg rate"]}
                   />
                   {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                    <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />
+                  ))}
+                  {stats.drillSegments.map((seg, i) => (
+                    <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                   ))}
                   <ReferenceLine y={18} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.7} />
                   <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7} />
@@ -1580,8 +1665,13 @@ export default function Analyzer() {
                   <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
                   <Legend />
                   {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0}
+                    <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0}
                       label={i===0 ? { value:"rest", position:"insideTop", fontSize:9, fill:"hsl(var(--muted-foreground))" } : undefined}
+                    />
+                  ))}
+                  {stats.drillSegments.map((seg, i) => (
+                    <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0}
+                      label={i===0 ? { value:"drill", position:"insideTop", fontSize:9, fill:"hsl(var(--muted-foreground))" } : undefined}
                     />
                   ))}
                   {stats.strokes.map(s => (
@@ -1615,7 +1705,10 @@ export default function Analyzer() {
                       <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
                       <Legend />
                       {stats.restSegments.map((seg, i) => (
-                        <ReferenceArea key={i} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.35} strokeOpacity={0} />
+                        <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.35} strokeOpacity={0} />
+                      ))}
+                      {stats.drillSegments.map((seg, i) => (
+                        <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
                       ))}
                       <Line type="monotone" dataKey={xKey} name="X" stroke={CHART_COLORS.blue}   dot={false} isAnimationActive={false} strokeWidth={1.5} />
                       <Line type="monotone" dataKey={yKey} name="Y" stroke={CHART_COLORS.purple} dot={false} isAnimationActive={false} strokeWidth={1.5} />
