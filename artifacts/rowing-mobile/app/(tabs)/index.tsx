@@ -1,12 +1,13 @@
+import { useAuth } from "@clerk/expo";
 import { Feather } from "@expo/vector-icons";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   Alert,
   FlatList,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -16,7 +17,63 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useColors } from "@/hooks/useColors";
 import { formatDuration } from "@/lib/analysis";
+import {
+  deleteServerSession,
+  extractBoatClass,
+  extractSummary,
+  listServerSessions,
+  type ServerSession,
+} from "@/lib/api";
 import { deleteSession, loadSessions, StoredSession } from "@/lib/storage";
+
+/**
+ * A unified row we can render in the FlatList regardless of where the
+ * workout came from. Server rows lack a raw waveform (the server never
+ * stores it) so the sparkline only appears for local rows.
+ */
+type UnifiedSession = {
+  id: string;
+  origin: "local" | "server";
+  fileName: string;
+  description: string;
+  boatClass: string;
+  uploadedAt: string;
+  visibility?: "private" | "team";
+  summary: {
+    duration?: number;
+    strokeCount?: number;
+    avgRate?: number;
+    restFraction?: number;
+  };
+  waveform: { t: number; v: number }[];
+};
+
+function toUnifiedLocal(s: StoredSession): UnifiedSession {
+  return {
+    id: `local:${s.id}`,
+    origin: "local",
+    fileName: s.fileName,
+    description: s.description,
+    boatClass: s.boatClass,
+    uploadedAt: s.uploadedAt,
+    summary: s.summary,
+    waveform: s.waveform,
+  };
+}
+
+function toUnifiedServer(s: ServerSession): UnifiedSession {
+  return {
+    id: `server:${s.id}`,
+    origin: "server",
+    fileName: s.fileName,
+    description: s.description,
+    boatClass: extractBoatClass(s),
+    uploadedAt: s.createdAt,
+    visibility: s.visibility,
+    summary: extractSummary(s),
+    waveform: [],
+  };
+}
 
 function Sparkline({
   data,
@@ -52,7 +109,7 @@ function SessionCard({
   session,
   onDelete,
 }: {
-  session: StoredSession;
+  session: UnifiedSession;
   onDelete: () => void;
 }) {
   const colors = useColors();
@@ -69,15 +126,20 @@ function SessionCard({
 
   const handleLongPress = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert("Delete Session", `Remove "${session.fileName.replace(/\.[^/.]+$/, "")}"?`, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: onDelete,
-      },
-    ]);
+    const where =
+      session.origin === "server" ? "from your account" : "on this device";
+    Alert.alert(
+      "Delete workout",
+      `Remove "${session.fileName.replace(/\.[^/.]+$/, "")}" ${where}?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: onDelete },
+      ],
+    );
   };
+
+  const fmt = (n: number | undefined, digits = 0) =>
+    n == null || !Number.isFinite(n) ? "—" : n.toFixed(digits);
 
   return (
     <TouchableOpacity
@@ -104,15 +166,27 @@ function SessionCard({
             {dateStr} · {timeStr}
           </Text>
         </View>
-        <View
-          style={[
-            styles.boatChip,
-            { backgroundColor: colors.accent, borderRadius: colors.radius },
-          ]}
-        >
-          <Text style={[styles.boatChipText, { color: colors.accentForeground }]}>
-            {session.boatClass}
-          </Text>
+        <View style={{ alignItems: "flex-end", gap: 4 }}>
+          <View
+            style={[
+              styles.boatChip,
+              { backgroundColor: colors.accent, borderRadius: colors.radius },
+            ]}
+          >
+            <Text style={[styles.boatChipText, { color: colors.accentForeground }]}>
+              {session.boatClass}
+            </Text>
+          </View>
+          <View style={[styles.originChip, { borderColor: colors.border }]}>
+            <Feather
+              name={session.origin === "server" ? "cloud" : "smartphone"}
+              size={9}
+              color={colors.mutedForeground}
+            />
+            <Text style={[styles.originChipText, { color: colors.mutedForeground }]}>
+              {session.origin === "server" ? "Cloud" : "On device"}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -129,7 +203,9 @@ function SessionCard({
             Duration
           </Text>
           <Text style={[styles.metricValue, { color: colors.foreground }]}>
-            {formatDuration(session.summary.duration)}
+            {session.summary.duration != null
+              ? formatDuration(session.summary.duration)
+              : "—"}
           </Text>
         </View>
         <View style={[styles.metricDivider, { backgroundColor: colors.border }]} />
@@ -139,7 +215,9 @@ function SessionCard({
             Strokes
           </Text>
           <Text style={[styles.metricValue, { color: colors.foreground }]}>
-            {session.summary.strokeCount.toLocaleString()}
+            {session.summary.strokeCount != null
+              ? session.summary.strokeCount.toLocaleString()
+              : "—"}
           </Text>
         </View>
         <View style={[styles.metricDivider, { backgroundColor: colors.border }]} />
@@ -149,7 +227,7 @@ function SessionCard({
             Avg Rate
           </Text>
           <Text style={[styles.metricValue, { color: colors.primary }]}>
-            {session.summary.avgRate.toFixed(1)}
+            {fmt(session.summary.avgRate, 1)}
             <Text style={[styles.metricUnit, { color: colors.mutedForeground }]}>
               {" "}spm
             </Text>
@@ -162,7 +240,9 @@ function SessionCard({
             Rest
           </Text>
           <Text style={[styles.metricValue, { color: colors.foreground }]}>
-            {Math.round(session.summary.restFraction * 100)}%
+            {session.summary.restFraction != null
+              ? `${Math.round(session.summary.restFraction * 100)}%`
+              : "—"}
           </Text>
         </View>
       </View>
@@ -185,35 +265,86 @@ function SessionCard({
 export default function SessionsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [sessions, setSessions] = useState<StoredSession[]>([]);
+  const { isSignedIn } = useAuth();
+  const queryClient = useQueryClient();
+  const [localSessions, setLocalSessions] = useState<StoredSession[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadData = useCallback(async () => {
+  // Server sessions are gated on auth — we don't fetch when signed out
+  // (the AuthGuard usually prevents that anyway, but be defensive).
+  const serverQuery = useQuery({
+    queryKey: ["sessions", "server"],
+    queryFn: listServerSessions,
+    enabled: !!isSignedIn,
+    staleTime: 30_000,
+  });
+
+  const loadLocal = useCallback(async () => {
     const data = await loadSessions();
-    setSessions(data);
+    setLocalSessions(data);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadData();
-    }, [loadData])
+      loadLocal();
+      if (isSignedIn) serverQuery.refetch();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loadLocal, isSignedIn]),
   );
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
+    try {
+      // allSettled so a cloud failure doesn't abort the local reload
+      // (and so the catch block isn't needed for the common case).
+      await Promise.allSettled([
+        loadLocal(),
+        isSignedIn ? serverQuery.refetch() : Promise.resolve(),
+      ]);
+    } finally {
+      // Always release the spinner, even if something above throws.
+      setRefreshing(false);
+    }
   };
 
-  const handleDelete = async (id: string) => {
-    await deleteSession(id);
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  const handleDelete = async (session: UnifiedSession) => {
+    try {
+      if (session.origin === "server") {
+        const realId = session.id.replace(/^server:/, "");
+        await deleteServerSession(realId);
+        queryClient.invalidateQueries({ queryKey: ["sessions", "server"] });
+      } else {
+        const realId = session.id.replace(/^local:/, "");
+        await deleteSession(realId);
+        setLocalSessions((prev) => prev.filter((s) => s.id !== realId));
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Please try again.";
+      Alert.alert("Delete failed", message);
+    }
   };
+
+  // Merge + dedupe (same id across both stores → prefer server) and sort
+  // newest-first by upload time.
+  const sessions = useMemo<UnifiedSession[]>(() => {
+    const server = (serverQuery.data ?? []).map(toUnifiedServer);
+    const serverRawIds = new Set(
+      (serverQuery.data ?? []).map((s) => s.id),
+    );
+    const local = localSessions
+      .filter((s) => !serverRawIds.has(s.id))
+      .map(toUnifiedLocal);
+    return [...server, ...local].sort(
+      (a, b) =>
+        new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime(),
+    );
+  }, [serverQuery.data, localSessions]);
 
   const isWeb = Platform.OS === "web";
   const topPad = isWeb ? 67 : insets.top;
   const bottomPad = isWeb ? 34 : insets.bottom;
+  const serverError = serverQuery.error;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -232,44 +363,54 @@ export default function SessionsScreen() {
         </Text>
         <Text style={[styles.headerSub, { color: colors.mutedForeground }]}>
           {sessions.length > 0
-            ? `${sessions.length} session${sessions.length === 1 ? "" : "s"}`
-            : "No sessions yet"}
+            ? `${sessions.length} workout${sessions.length === 1 ? "" : "s"} • pull to refresh`
+            : serverQuery.isLoading
+              ? "Loading your workouts…"
+              : "No workouts yet"}
         </Text>
+        {serverError ? (
+          <Text
+            style={[styles.headerSub, { color: colors.destructive, marginTop: 4 }]}
+          >
+            Couldn't sync from cloud. Pull to retry.
+          </Text>
+        ) : null}
       </View>
 
       <FlatList
         data={sessions}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={[
-          styles.list,
-          { paddingBottom: bottomPad + 100 },
-        ]}
+        contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 100 }]}
         scrollEnabled={!!sessions.length}
         refreshing={refreshing}
         onRefresh={handleRefresh}
         ListEmptyComponent={
-          <View style={styles.empty}>
-            <View
-              style={[
-                styles.emptyIcon,
-                { backgroundColor: colors.muted, borderRadius: 40 },
-              ]}
-            >
-              <Feather name="upload-cloud" size={32} color={colors.mutedForeground} />
+          serverQuery.isLoading ? null : (
+            <View style={styles.empty}>
+              <View
+                style={[
+                  styles.emptyIcon,
+                  { backgroundColor: colors.muted, borderRadius: 40 },
+                ]}
+              >
+                <Feather
+                  name="upload-cloud"
+                  size={32}
+                  color={colors.mutedForeground}
+                />
+              </View>
+              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                No workouts yet
+              </Text>
+              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                Upload a workout on the website at house-cat-rowing.replit.app
+                or use the Upload tab — they'll show up here.
+              </Text>
             </View>
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-              No sessions yet
-            </Text>
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              Upload your first NK SpeedCoach file from the Upload tab to get started.
-            </Text>
-          </View>
+          )
         }
         renderItem={({ item }) => (
-          <SessionCard
-            session={item}
-            onDelete={() => handleDelete(item.id)}
-          />
+          <SessionCard session={item} onDelete={() => handleDelete(item)} />
         )}
       />
     </View>
@@ -325,6 +466,21 @@ const styles = StyleSheet.create({
   boatChipText: {
     fontSize: 11,
     fontFamily: "Inter_500Medium",
+  },
+  originChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 4,
+  },
+  originChipText: {
+    fontSize: 9,
+    fontFamily: "Inter_500Medium",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
   },
   metricsRow: {
     flexDirection: "row",

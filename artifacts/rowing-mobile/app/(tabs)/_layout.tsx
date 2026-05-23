@@ -1,5 +1,5 @@
 import { useAuth } from "@clerk/expo";
-import { setAuthTokenGetter } from "@workspace/api-client-react";
+import { setAuthTokenGetter, setBaseUrl } from "@workspace/api-client-react";
 import { BlurView } from "expo-blur";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { Redirect, Tabs } from "expo-router";
@@ -10,6 +10,19 @@ import React, { useEffect } from "react";
 import { Platform, StyleSheet, View, useColorScheme } from "react-native";
 
 import { useColors } from "@/hooks/useColors";
+
+// Resolve the API server's base URL once for the whole app:
+// - on the web build the bundle is served from the shared proxy, so relative
+//   paths like `/api/sessions` are routed to the api-server automatically.
+// - on a native (Expo Go / dev build) bundle there is no proxy, so we need
+//   an absolute URL pointing at the dev domain (injected via the dev script).
+const API_BASE_URL =
+  Platform.OS === "web"
+    ? null
+    : process.env.EXPO_PUBLIC_DOMAIN
+      ? `https://${process.env.EXPO_PUBLIC_DOMAIN}`
+      : null;
+setBaseUrl(API_BASE_URL);
 
 function AuthGuard({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, getToken } = useAuth();
