@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import * as XLSX from "xlsx";
 import { parseFitFile, type FitMeta } from "@/lib/parseFit";
+import { parseNkCsvFile, looksLikeNkCsv, type NkMeta } from "@/lib/parseNkCsv";
 import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
@@ -485,6 +486,9 @@ interface SessionRecord {
   deviceLabels: [string, string];
   boatConfig: BoatConfig;
   fitMeta?: FitMeta;
+  /** Optional NK SpeedCoach / OmniSport per-stroke or per-second data,
+   *  merged in when the user uploads a NK CSV alongside their accelerometer file. */
+  nkMeta?: NkMeta;
   /** True when this record was loaded from the account (summary only — no raw data). */
   fromAccount?: boolean;
   /** ISO date string — populated for fromAccount sessions. */
@@ -606,17 +610,196 @@ export default function Analyzer() {
     }));
   };
 
-  const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
+  // Parse an Excel/XLS accelerometer file into a SessionRecord skeleton.
+  // Returns null with a toast on failure.
+  const readExcelFile = useCallback((file: File): Promise<{ data: DataPoint[]; deviceLabels: [string, string] } | null> => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        try {
+          const bstr = evt.target?.result;
+          const wb = XLSX.read(bstr, { type: "binary" });
+          const wsname = wb.SheetNames[0];
+          const ws = wb.Sheets[wsname];
+          const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 });
+          if (raw.length < 2) { resolve(null); return; }
+          const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
+          const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+          let detectedLabels: [string, string] = ["Sensor 1", "Sensor 2"];
+          if (deviceColIdx !== -1) {
+            const rows = raw.slice(1) as unknown[][];
+            const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
+            const d1 = names.find(n => /boat/i.test(n)) ?? names[0] ?? "Sensor 1";
+            const d2 = names.find(n => /oar/i.test(n))  ?? names[1] ?? "Sensor 2";
+            detectedLabels = [d1, d2];
+          }
+          const parsed = parseSheet(raw as unknown[][]);
+          if (parsed.length === 0) { resolve(null); return; }
+          resolve({ data: parsed, deviceLabels: detectedLabels });
+        } catch (err) {
+          console.error(err);
+          resolve(null);
+        }
+      };
+      reader.readAsBinaryString(file);
+    });
+  }, []);
+
+  // Classify a dropped file by extension + lightweight content sniff for ambiguous .csv.
+  type FileKind = "excel" | "fit" | "nk-csv" | "unknown";
+  const classifyFile = useCallback(async (file: File): Promise<FileKind> => {
+    const name = file.name.toLowerCase();
+    if (name.endsWith(".fit")) return "fit";
+    if (name.endsWith(".xlsx") || name.endsWith(".xls")) return "excel";
+    if (name.endsWith(".csv")) {
+      try {
+        const head = await file.slice(0, 4000).text();
+        if (looksLikeNkCsv(head)) return "nk-csv";
+      } catch { /* fall through */ }
+      // Assume any other CSV is an accelerometer export — XLSX can read it.
+      return "excel";
+    }
+    return "unknown";
+  }, []);
+
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    let file: File | null = null;
-    if ("dataTransfer" in e) { if (e.dataTransfer.files?.length > 0) file = e.dataTransfer.files[0]; }
-    else if ("target" in e && (e.target as HTMLInputElement).files?.length) file = ((e.target as HTMLInputElement).files as FileList)[0];
-    if (!file) return;
+    let fileList: File[] = [];
+    if ("dataTransfer" in e) {
+      if (e.dataTransfer.files?.length > 0) fileList = Array.from(e.dataTransfer.files);
+    } else if ("target" in e && (e.target as HTMLInputElement).files?.length) {
+      fileList = Array.from((e.target as HTMLInputElement).files as FileList);
+      // Reset the input so re-selecting the same file fires onChange.
+      (e.target as HTMLInputElement).value = "";
+    }
+    if (fileList.length === 0) return;
 
-    // ── FIT file path ─────────────────────────────────────────────────────
-    if (file.name.toLowerCase().endsWith(".fit")) {
-      parseFitFile(file).then(result => {
+    // Classify everything first so we can split single vs merge behaviour.
+    const classified = await Promise.all(
+      fileList.map(async (f) => ({ file: f, kind: await classifyFile(f) })),
+    );
+    const unknowns = classified.filter(c => c.kind === "unknown");
+    if (unknowns.length > 0) {
+      toast({
+        title: "Unsupported file",
+        description: `${unknowns.map(u => u.file.name).join(", ")} — supported types: .xlsx, .xls, .csv, .fit`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const excels = classified.filter(c => c.kind === "excel").map(c => c.file);
+    const nkCsvs = classified.filter(c => c.kind === "nk-csv").map(c => c.file);
+    const fits   = classified.filter(c => c.kind === "fit").map(c => c.file);
+
+    // Merge mode requires at most one of each non-accelerometer source. If the
+    // user drops several of the same kind we treat them as separate workouts.
+    const isMergeMode =
+      classified.length > 1 &&
+      excels.length <= 1 && nkCsvs.length <= 1 && fits.length <= 1;
+
+    if (!isMergeMode) {
+      // Batch mode — process every file independently as its own session.
+      for (const { file, kind } of classified) {
+        await processSingleFile(file, kind);
+      }
+      return;
+    }
+
+    // ── Merge mode ─────────────────────────────────────────────────────────
+    // Pick a primary file in priority: excel > nk-csv > fit. Primary supplies the
+    // session's raw time-series `data`; the others attach as fitMeta / nkMeta.
+    let primaryData: DataPoint[] = [];
+    let deviceLabels: [string, string] = ["Sensor 1", "Sensor 2"];
+    let fileName = "";
+    let fitMeta: FitMeta | undefined;
+    let nkMeta: NkMeta | undefined;
+
+    // Parse every dropped file first, then pick the primary by explicit
+    // priority: excel > nk-csv > fit. (FIT-vs-NK ordering matters when no
+    // accelerometer file is present.)
+    let excelParsed: { data: DataPoint[]; deviceLabels: [string, string] } | null = null;
+    let fitParsed: Awaited<ReturnType<typeof parseFitFile>> | null = null;
+    let nkParsed: Awaited<ReturnType<typeof parseNkCsvFile>> | null = null;
+
+    try {
+      if (excels[0]) {
+        excelParsed = await readExcelFile(excels[0]);
+        if (!excelParsed) {
+          toast({ title: "Error", description: `Could not parse ${excels[0].name}`, variant: "destructive" });
+          return;
+        }
+      }
+      if (nkCsvs[0]) nkParsed = await parseNkCsvFile(nkCsvs[0]);
+      if (fits[0])   fitParsed = await parseFitFile(fits[0]);
+    } catch (err) {
+      console.error(err);
+      toast({ title: "Error parsing one of the files", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+      return;
+    }
+
+    // Attach all non-primary metas regardless of which file becomes primary.
+    if (fitParsed) fitMeta = fitParsed.meta;
+    if (nkParsed)  nkMeta  = nkParsed.meta;
+
+    // Pick primary by priority excel > nk > fit.
+    if (excelParsed) {
+      primaryData = excelParsed.data;
+      deviceLabels = excelParsed.deviceLabels;
+      fileName = excels[0].name;
+    } else if (nkParsed) {
+      primaryData = nkParsed.meta.points.map(p => ({
+        time: p.time,
+        s1x: p.speedMs ?? 0, s1y: 0, s1z: 0,
+        s2x: (p.spm ?? 0) / 10, s2y: (p.heartRate ?? 0) / 100, s2z: 0,
+        s1mag: p.speedMs ?? 0,
+        s2mag: (p.spm ?? 0) / 10,
+      }));
+      deviceLabels = ["NK GPS", "NK Stroke"];
+      fileName = nkParsed.fileName;
+    } else if (fitParsed) {
+      primaryData = fitParsed.data;
+      deviceLabels = fitParsed.deviceLabels;
+      fileName = fitParsed.fileName;
+    }
+
+    if (primaryData.length === 0) {
+      toast({ title: "Error", description: "No usable data found in the dropped files.", variant: "destructive" });
+      return;
+    }
+
+    const newSession: SessionRecord = {
+      id: crypto.randomUUID(),
+      fileName,
+      description: workoutDescription.trim(),
+      data: primaryData,
+      deviceLabels,
+      boatConfig: { ...boatConfig },
+      fitMeta,
+      nkMeta,
+      summary: quickSummary(primaryData),
+    };
+    setSessions(prev => [...prev, newSession]);
+    setActiveSessionId(newSession.id);
+    setWorkoutDescription("");
+    const sources = [
+      excels[0] && "Accelerometer",
+      nkCsvs[0] && "NK SpeedCoach",
+      fits[0] && "Garmin/FIT",
+    ].filter(Boolean).join(" + ");
+    toast({ title: "Merged session created", description: sources });
+    if (isSignedIn) {
+      saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast, workoutDescription, boatConfig, isSignedIn, uploadVisibility, classifyFile, readExcelFile]);
+
+  // Process a single file as its own SessionRecord — used in batch mode.
+  const processSingleFile = useCallback(async (file: File, kind: "excel" | "fit" | "nk-csv" | "unknown") => {
+    if (kind === "fit") {
+      try {
+        const result = await parseFitFile(file);
         if (result.data.length === 0) {
           toast({ title: "Error", description: "FIT file contained no record data.", variant: "destructive" });
           return;
@@ -634,79 +817,69 @@ export default function Analyzer() {
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
         setWorkoutDescription("");
-        const flags = [
-          result.meta.hasHeartRate && "HR",
-          result.meta.hasGps && "GPS",
-          result.meta.hasStrokeRate && "stroke rate",
-        ].filter(Boolean).join(", ");
-        toast({ title: "FIT file imported", description: `${result.fileName}${flags ? ` — ${flags} data` : ""}` });
-        if (isSignedIn) {
-          saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
-        }
-      }).catch(err => {
+        toast({ title: "FIT file imported", description: result.fileName });
+        if (isSignedIn) saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
+      } catch (err) {
         console.error(err);
         toast({ title: "Error", description: "Could not parse FIT file.", variant: "destructive" });
-      });
+      }
       return;
     }
 
-    // ── Excel / CSV path ──────────────────────────────────────────────────
-    const reader = new FileReader();
-    reader.onload = (evt) => {
+    if (kind === "nk-csv") {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: "binary" });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 });
-
-        if (raw.length < 2) {
-          toast({ title: "Error", description: "Spreadsheet has no data rows", variant: "destructive" });
-          return;
-        }
-
-        // Detect device labels for interleaved format
-        const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
-        const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
-        let detectedLabels: [string, string] = ["Sensor 1", "Sensor 2"];
-        if (deviceColIdx !== -1) {
-          const rows = raw.slice(1) as unknown[][];
-          const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
-          const d1 = names.find(n => /boat/i.test(n)) ?? names[0] ?? "Sensor 1";
-          const d2 = names.find(n => /oar/i.test(n))  ?? names[1] ?? "Sensor 2";
-          detectedLabels = [d1, d2];
-        }
-
-        const parsed = parseSheet(raw as unknown[][]);
-        if (parsed.length === 0) {
-          toast({ title: "Error", description: "Could not parse data. Check column names.", variant: "destructive" });
-          return;
-        }
-
+        const r = await parseNkCsvFile(file);
+        const data: DataPoint[] = r.meta.points.map(p => ({
+          time: p.time,
+          s1x: p.speedMs ?? 0, s1y: 0, s1z: 0,
+          s2x: (p.spm ?? 0) / 10, s2y: (p.heartRate ?? 0) / 100, s2z: 0,
+          s1mag: p.speedMs ?? 0,
+          s2mag: (p.spm ?? 0) / 10,
+        }));
         const newSession: SessionRecord = {
           id: crypto.randomUUID(),
-          fileName: file!.name,
+          fileName: r.fileName,
           description: workoutDescription.trim(),
-          data: parsed,
-          deviceLabels: detectedLabels,
+          data,
+          deviceLabels: ["NK GPS", "NK Stroke"],
           boatConfig: { ...boatConfig },
-          summary: quickSummary(parsed),
+          nkMeta: r.meta,
+          summary: quickSummary(data),
         };
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
         setWorkoutDescription("");
-        toast({ title: "Session loaded", description: newSession.fileName });
-        if (isSignedIn) {
-          saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
-        }
+        toast({ title: "NK SpeedCoach file imported", description: r.fileName });
+        if (isSignedIn) saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
       } catch (err) {
         console.error(err);
-        toast({ title: "Error", description: "Failed to read file.", variant: "destructive" });
+        toast({ title: "Error", description: err instanceof Error ? err.message : "Could not parse NK CSV.", variant: "destructive" });
       }
+      return;
+    }
+
+    // Excel / generic CSV
+    const r = await readExcelFile(file);
+    if (!r) {
+      toast({ title: "Error", description: `Could not parse ${file.name}. Check column names.`, variant: "destructive" });
+      return;
+    }
+    const newSession: SessionRecord = {
+      id: crypto.randomUUID(),
+      fileName: file.name,
+      description: workoutDescription.trim(),
+      data: r.data,
+      deviceLabels: r.deviceLabels,
+      boatConfig: { ...boatConfig },
+      summary: quickSummary(r.data),
     };
-    reader.readAsBinaryString(file);
+    setSessions(prev => [...prev, newSession]);
+    setActiveSessionId(newSession.id);
+    setWorkoutDescription("");
+    toast({ title: "Session loaded", description: newSession.fileName });
+    if (isSignedIn) saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toast, workoutDescription, boatConfig, isSignedIn, uploadVisibility]);
+  }, [toast, workoutDescription, boatConfig, isSignedIn, uploadVisibility, readExcelFile]);
 
   // ── Derive active session ─────────────────────────────────────────────────
 
@@ -2594,10 +2767,10 @@ export default function Analyzer() {
           <div className="h-12 w-12 bg-primary/10 text-primary rounded-full flex items-center justify-center mb-3">
             <UploadCloud className="h-6 w-6" />
           </div>
-          <h3 className="text-base font-semibold mb-1">Drag and drop file</h3>
-          <p className="text-sm text-muted-foreground mb-4">Accelerometer: .xlsx / .xls &nbsp;·&nbsp; Fitness tracker: .fit (Garmin, Wahoo, Concept2, Polar)</p>
+          <h3 className="text-base font-semibold mb-1">Drag and drop file(s)</h3>
+          <p className="text-sm text-muted-foreground mb-4">Drop one file or several at once — accelerometer (.xlsx / .xls), NK SpeedCoach (.csv) and Garmin (.fit) get merged into a single richer session.</p>
           <div className="relative">
-            <input data-testid="input-file" type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.fit" onChange={handleFileUpload} />
+            <input data-testid="input-file" type="file" multiple className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.csv,.fit" onChange={handleFileUpload} />
             <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
           </div>
         </div>
@@ -2675,6 +2848,12 @@ export default function Analyzer() {
                     <span className="flex items-center gap-1 text-xs text-green-600 dark:text-green-400 font-medium">
                       <Watch className="h-3 w-3" />
                       {[s.fitMeta.hasHeartRate && "HR", s.fitMeta.hasGps && "GPS"].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                  {s.nkMeta && (
+                    <span className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 font-medium">
+                      <Gauge className="h-3 w-3" />
+                      NK{[s.nkMeta.hasGps && " · GPS", s.nkMeta.hasHeartRate && " · HR", s.nkMeta.hasPower && " · W"].filter(Boolean).join("")}
                     </span>
                   )}
                 </>
