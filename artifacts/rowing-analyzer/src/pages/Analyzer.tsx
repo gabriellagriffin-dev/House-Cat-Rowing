@@ -57,6 +57,65 @@ interface Insight {
   text: string;
 }
 
+// Pure helper: build the auto-generated insights list from already-derived metrics.
+// Kept module-level so it can be reused both during live stats useMemo and at
+// save time (to persist insights for past-workout cards).
+function generateInsights(m: {
+  spmCV: number;
+  activeSpmCount: number;
+  steadyPct: number;
+  forceCV: number;
+  forceTrendPct: number;
+  avgSymmetry: number;
+  symTrendPct: number;
+  popupCount: number;
+  popupStrokeCount: number;
+}): Insight[] {
+  const out: Insight[] = [];
+  if (m.spmCV < 8)
+    out.push({ type: "good", text: `Excellent stroke rate consistency — CV of ${m.spmCV.toFixed(1)}% across ${m.activeSpmCount} strokes. Rhythm is very steady.` });
+  else if (m.spmCV < 15)
+    out.push({ type: "info", text: `Moderate rate consistency — CV of ${m.spmCV.toFixed(1)}%. Some variance between strokes, but overall rhythm holds.` });
+  else
+    out.push({ type: "warning", text: `High rate variability — CV of ${m.spmCV.toFixed(1)}%. Large swings between strokes suggest rhythm breaks down at times.` });
+
+  out.push({ type: m.steadyPct >= 60 ? "good" : "info",
+    text: `${m.steadyPct.toFixed(0)}% of strokes landed in the 18–22 spm steady-state band.` });
+
+  if (m.forceCV < 15)
+    out.push({ type: "good", text: `Consistent power application — force CV of ${m.forceCV.toFixed(1)}%. Drive strength is repeatable stroke-to-stroke.` });
+  else if (m.forceCV < 28)
+    out.push({ type: "info", text: `Moderate power variability — force CV of ${m.forceCV.toFixed(1)}%. Some strokes noticeably stronger or weaker than average.` });
+  else
+    out.push({ type: "warning", text: `High force variability (CV ${m.forceCV.toFixed(1)}%) — power output is inconsistent. Check technique under fatigue.` });
+
+  if (Math.abs(m.forceTrendPct) < 5)
+    out.push({ type: "good", text: "Force output was stable across the full session — no significant fatigue trend detected." });
+  else if (m.forceTrendPct <= -15)
+    out.push({ type: "warning", text: `Force declined ${Math.abs(m.forceTrendPct).toFixed(0)}% from start to finish — clear fatigue pattern. Consider shorter or lower-intensity pieces.` });
+  else if (m.forceTrendPct < 0)
+    out.push({ type: "info", text: `Slight force decline of ${Math.abs(m.forceTrendPct).toFixed(0)}% over the session — mild fatigue or natural settling into rhythm.` });
+  else
+    out.push({ type: "good", text: `Force increased ${m.forceTrendPct.toFixed(0)}% from start to end — good warm-up progression or late-session lift.` });
+
+  if (m.avgSymmetry > 85)
+    out.push({ type: "good", text: `Good boat/oar balance — average symmetry ${m.avgSymmetry.toFixed(1)}% across the session.` });
+  else if (m.avgSymmetry > 70)
+    out.push({ type: "info", text: `Average symmetry ${m.avgSymmetry.toFixed(1)}% — some imbalance between boat and oar sensors. Check blade entry/exit timing.` });
+  else
+    out.push({ type: "warning", text: `Low symmetry (${m.avgSymmetry.toFixed(1)}%) — significant imbalance detected. This may indicate asymmetric technique or a sensor placement issue.` });
+
+  if (m.symTrendPct < -5)
+    out.push({ type: "warning", text: `Symmetry deteriorated ${Math.abs(m.symTrendPct).toFixed(1)} percentage points over the session — technique may break down as fatigue sets in.` });
+  else if (m.symTrendPct > 5)
+    out.push({ type: "good", text: `Symmetry improved ${m.symTrendPct.toFixed(1)} pp over the session — technique settled and balanced out nicely.` });
+
+  if (m.popupCount > 0)
+    out.push({ type: "info", text: `${m.popupCount} popup sequence${m.popupCount > 1 ? "s" : ""} detected (3+ consecutive strokes above 24 spm), totalling ~${m.popupStrokeCount} strokes.` });
+
+  return out;
+}
+
 // ─── Constants ───────────────────────────────────────────────────────────────
 
 const CHART_COLORS = {
@@ -384,6 +443,16 @@ interface SessionRecord {
     duration: number;
     strokeCount: number;
     avgRate: number;
+    // Optional enriched fields — populated once full analysis has run.
+    // Old saved sessions may not have these; UI must handle their absence.
+    symmetryScore?: number;
+    forceCV?: number;
+    spmCV?: number;
+    forceTrendPct?: number;
+    popupCount?: number;
+    avgArcDeg?: number;
+    avgStrokeLength?: number;
+    insights?: Insight[];
   };
 }
 
@@ -1030,55 +1099,11 @@ export default function Analyzer() {
       : 0;
 
     // ── Auto-generated insights ──
-    const insights: Insight[] = [];
-
-    // Rate consistency
-    if (spmCV < 8)
-      insights.push({ type: "good", text: `Excellent stroke rate consistency — CV of ${spmCV.toFixed(1)}% across ${activeSpmVals.length} strokes. Rhythm is very steady.` });
-    else if (spmCV < 15)
-      insights.push({ type: "info", text: `Moderate rate consistency — CV of ${spmCV.toFixed(1)}%. Some variance between strokes, but overall rhythm holds.` });
-    else
-      insights.push({ type: "warning", text: `High rate variability — CV of ${spmCV.toFixed(1)}%. Large swings between strokes suggest rhythm breaks down at times.` });
-
-    // Steady-state band
-    insights.push({ type: steadyPct >= 60 ? "good" : "info",
-      text: `${steadyPct.toFixed(0)}% of strokes landed in the 18–22 spm steady-state band.` });
-
-    // Force consistency
-    if (forceCV < 15)
-      insights.push({ type: "good", text: `Consistent power application — force CV of ${forceCV.toFixed(1)}%. Drive strength is repeatable stroke-to-stroke.` });
-    else if (forceCV < 28)
-      insights.push({ type: "info", text: `Moderate power variability — force CV of ${forceCV.toFixed(1)}%. Some strokes noticeably stronger or weaker than average.` });
-    else
-      insights.push({ type: "warning", text: `High force variability (CV ${forceCV.toFixed(1)}%) — power output is inconsistent. Check technique under fatigue.` });
-
-    // Fatigue
-    if (Math.abs(forceTrendPct) < 5)
-      insights.push({ type: "good", text: "Force output was stable across the full session — no significant fatigue trend detected." });
-    else if (forceTrendPct <= -15)
-      insights.push({ type: "warning", text: `Force declined ${Math.abs(forceTrendPct).toFixed(0)}% from start to finish — clear fatigue pattern. Consider shorter or lower-intensity pieces.` });
-    else if (forceTrendPct < 0)
-      insights.push({ type: "info", text: `Slight force decline of ${Math.abs(forceTrendPct).toFixed(0)}% over the session — mild fatigue or natural settling into rhythm.` });
-    else
-      insights.push({ type: "good", text: `Force increased ${forceTrendPct.toFixed(0)}% from start to end — good warm-up progression or late-session lift.` });
-
-    // Symmetry
-    if (avgSymmetry > 85)
-      insights.push({ type: "good", text: `Good boat/oar balance — average symmetry ${avgSymmetry.toFixed(1)}% across the session.` });
-    else if (avgSymmetry > 70)
-      insights.push({ type: "info", text: `Average symmetry ${avgSymmetry.toFixed(1)}% — some imbalance between boat and oar sensors. Check blade entry/exit timing.` });
-    else
-      insights.push({ type: "warning", text: `Low symmetry (${avgSymmetry.toFixed(1)}%) — significant imbalance detected. This may indicate asymmetric technique or a sensor placement issue.` });
-
-    // Symmetry trend
-    if (symTrendPct < -5)
-      insights.push({ type: "warning", text: `Symmetry deteriorated ${Math.abs(symTrendPct).toFixed(1)} percentage points over the session — technique may break down as fatigue sets in.` });
-    else if (symTrendPct > 5)
-      insights.push({ type: "good", text: `Symmetry improved ${symTrendPct.toFixed(1)} pp over the session — technique settled and balanced out nicely.` });
-
-    // Popups
-    if (popupCount > 0)
-      insights.push({ type: "info", text: `${popupCount} popup sequence${popupCount > 1 ? "s" : ""} detected (3+ consecutive strokes above 24 spm), totalling ~${popupStrokeCount} strokes.` });
+    const insights = generateInsights({
+      spmCV, activeSpmCount: activeSpmVals.length, steadyPct,
+      forceCV, forceTrendPct, avgSymmetry, symTrendPct,
+      popupCount, popupStrokeCount,
+    });
 
     return {
       duration: totalDuration, points: data.length, sampleRate,
@@ -1170,6 +1195,43 @@ export default function Analyzer() {
     }
   }, [isSignedIn, toast]);
   saveSessionRef.current = saveSessionToAccount;
+
+  // Once the active session has full analysis stats AND is already saved, push
+  // an enriched summary (including insights) back to the server and patch our
+  // local sessions list so the Past Workouts tab can render per-workout insights.
+  useEffect(() => {
+    if (!isSignedIn || !activeSessionId || !stats || !activeSession) return;
+    if (!savedIds.has(activeSessionId)) return;
+    const enriched: SessionRecord["summary"] = {
+      duration:        stats.duration,
+      strokeCount:     stats.strokeCount,
+      avgRate:         stats.avgStrokeRate,
+      symmetryScore:   stats.symmetryScore,
+      forceCV:         stats.forceCV,
+      spmCV:           stats.spmCV,
+      forceTrendPct:   stats.forceTrendPct,
+      popupCount:      stats.popupCount,
+      avgArcDeg:       stats.avgArcDeg,
+      avgStrokeLength: stats.avgStrokeLength,
+      insights:        stats.insights,
+    };
+    const existing = activeSession.summary;
+    // Only push when insights are missing or stroke count changed materially.
+    if (existing.insights && existing.strokeCount === enriched.strokeCount) return;
+    const visibility = sessionVisibility.get(activeSessionId) ?? "private";
+    apiSaveSession({
+      id: activeSessionId,
+      fileName: activeSession.fileName,
+      description: activeSession.description,
+      boatConfig: activeSession.boatConfig,
+      summary: enriched,
+      visibility,
+      dataPoints: activeSession.data.length,
+    }).then(() => {
+      setSessions(prev => prev.map(s => s.id === activeSessionId ? { ...s, summary: enriched } : s));
+    }).catch(() => { /* non-critical; will retry next render cycle */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSignedIn, activeSessionId, stats, savedIds]);
 
   const toggleVisibility = useCallback(async (sessionId: string) => {
     if (!isSignedIn) return;
@@ -1839,6 +1901,62 @@ export default function Analyzer() {
                           <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
                         </div>
                       </div>
+                      {/* Optional enriched metric row — only when full analysis has run */}
+                      {(s.summary.symmetryScore !== undefined || s.summary.avgStrokeLength !== undefined || s.summary.forceCV !== undefined) && (
+                        <div className="grid grid-cols-3 gap-2 text-center mt-2">
+                          {s.summary.symmetryScore !== undefined && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Symmetry</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.symmetryScore.toFixed(0)}%</p>
+                            </div>
+                          )}
+                          {s.summary.forceCV !== undefined && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Force CV</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.forceCV.toFixed(1)}%</p>
+                            </div>
+                          )}
+                          {s.summary.avgStrokeLength !== undefined && s.summary.avgStrokeLength > 0 && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Stroke Len</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{Math.round(s.summary.avgStrokeLength * 100)} cm</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {/* Per-workout insights */}
+                      {s.summary.insights && s.summary.insights.length > 0 ? (
+                        <div className="mt-3 pt-3 border-t">
+                          <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Insights</p>
+                          <ul className="space-y-1">
+                            {s.summary.insights.slice(0, 3).map((ins, i) => (
+                              <li key={i} className={`flex items-start gap-1.5 text-[11px] leading-snug rounded-md px-2 py-1.5 ${
+                                ins.type === "good"    ? "bg-green-50 dark:bg-green-950/30 text-green-800 dark:text-green-300" :
+                                ins.type === "warning" ? "bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-300" :
+                                                         "bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300"
+                              }`}>
+                                <span className="mt-0.5 shrink-0">
+                                  {ins.type === "good"    ? <CheckCircle className="h-3 w-3" /> :
+                                   ins.type === "warning" ? <AlertTriangle className="h-3 w-3" /> :
+                                                            <Info className="h-3 w-3" />}
+                                </span>
+                                <span className="line-clamp-2">{ins.text}</span>
+                              </li>
+                            ))}
+                          </ul>
+                          {s.summary.insights.length > 3 && (
+                            <p className="text-[10px] text-muted-foreground mt-1.5 italic">
+                              + {s.summary.insights.length - 3} more — re-upload for full report
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-3 pt-3 border-t">
+                          <p className="text-[11px] text-muted-foreground italic">
+                            Re-upload the file to generate insights for this workout.
+                          </p>
+                        </div>
+                      )}
                       <div className="mt-3 pt-3 border-t flex items-center justify-between">
                         <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
                           <CloudCheck className="h-3 w-3" /> Saved
