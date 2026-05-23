@@ -344,8 +344,9 @@ type ScullingOar = "port" | "starboard";
 
 type SpeedSource       = "none" | "gps" | "impeller";
 type WeightUnit        = "kg" | "lbs";
-type SensorForeAft     = "stern" | "center-fa" | "bow";
+type SensorForeAft     = "stern" | "stern-rigger" | "center-fa" | "bow-rigger" | "bow";
 type SensorLateral     = "port" | "center-lat" | "starboard";
+type BoatSensorType    = "stroke-coach" | "standalone-accel" | "none";
 
 type RiggerPosition = "stern" | "bow";
 
@@ -362,9 +363,14 @@ interface BoatConfig {
   weightUnit: WeightUnit;
   boatWeight?: number;        // hull weight in selected unit
   rowerWeight?: number;       // athlete (or total crew) weight in selected unit
-  // Boat accelerometer mounting position
-  sensorForeAft: SensorForeAft;   // bow-stern axis position
-  sensorLateral: SensorLateral;   // port-starboard axis position
+  // Boat accelerometer
+  boatSensorType?: BoatSensorType; // what kind of sensor is on the boat
+  sensorForeAft: SensorForeAft;    // bow-stern axis position (incl. rigger mount points)
+  sensorLateral: SensorLateral;    // port-starboard axis position
+  // Oar accelerometers — for team boats with per-rower oar sensors.
+  // Each entry = seat number (1 = stroke). Used to label which oar streams
+  // belong to which rower for multi-sensor crew-sync analysis.
+  oarSensorSeats?: number[];
   // Oar & rigging (optional — used for stroke-length conversion and notes)
   oarLength?: number;             // total oar length (cm)
   inboardCm?: number;             // button-to-handle-end (cm) — drives stroke length
@@ -396,8 +402,10 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   riggerPosition: "stern",
   speedSource: "none",
   weightUnit: "kg",
+  boatSensorType: "stroke-coach",
   sensorForeAft: "center-fa",
   sensorLateral: "center-lat",
+  oarSensorSeats: [],
 };
 
 function boatConfigLabel(cfg: BoatConfig): string {
@@ -414,10 +422,20 @@ function boatConfigLabel(cfg: BoatConfig): string {
   const weightLabel = (cfg.boatWeight || cfg.rowerWeight)
     ? ` · ${cfg.boatWeight ?? "?"}${wt} boat + ${cfg.rowerWeight ?? "?"}${wt} rower`
     : "";
-  const faLabel = cfg.sensorForeAft === "bow" ? "bow-side" : cfg.sensorForeAft === "stern" ? "stern-side" : "";
+  const faLabel =
+      cfg.sensorForeAft === "bow"          ? "bow-side"
+    : cfg.sensorForeAft === "bow-rigger"   ? "bow rigger"
+    : cfg.sensorForeAft === "stern"        ? "stern-side"
+    : cfg.sensorForeAft === "stern-rigger" ? "stern rigger"
+    : "";
   const latLabel = cfg.sensorLateral === "port" ? "port-side" : cfg.sensorLateral === "starboard" ? "starboard-side" : "";
   const mountLabel = (faLabel || latLabel) ? ` · sensor: ${[faLabel, latLabel].filter(Boolean).join(", ") || "center"}` : "";
-  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}${speedLabel}${weightLabel}${mountLabel}`;
+  const sensorTypeLabel = cfg.boatSensorType === "standalone-accel" ? " · standalone accelerometer"
+    : cfg.boatSensorType === "none" ? " · no boat sensor"
+    : ""; // stroke-coach is implicit / default
+  const oarCount = cfg.oarSensorSeats?.length ?? 0;
+  const oarLabel = oarCount > 1 ? ` · ${oarCount} oar sensors` : "";
+  return `${bc?.label ?? cfg.boatClass} · ${seatLabel} · ${sideLabel}${sensorTypeLabel}${speedLabel}${weightLabel}${mountLabel}${oarLabel}`;
 }
 
 /** Total system mass in kg (for drift / drag calculations) */
@@ -527,6 +545,10 @@ export default function Analyzer() {
       // force sculling if single/double/quad
       side: info.forcedSide ?? (prev.side === "sculling" ? "port" : prev.side),
       scullingOar: info.forcedSide === "sculling" ? (prev.scullingOar ?? "port") : prev.scullingOar,
+      // drop oar-sensor seat entries that no longer exist in the new class
+      oarSensorSeats: (prev.oarSensorSeats ?? [])
+        .filter(s => s >= 1 && s <= info.seats)
+        .sort((a, b) => a - b),
     }));
   };
 
@@ -1766,9 +1788,36 @@ export default function Analyzer() {
           </div>
         </div>
 
-        {/* ── Boat sensor mounting position ────────────────────────────────── */}
+        {/* ── Sensors on the boat ─────────────────────────────────────────── */}
         <div className="border-t pt-4 space-y-3">
-          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat accelerometer position</p>
+          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat sensor type</p>
+          <p className="text-[11px] text-muted-foreground">
+            What kind of device is recording the boat's motion. Speed measurement (impeller / GPS) is configured separately above.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {([
+              { value: "stroke-coach",     label: "NK SpeedCoach",      desc: "Stroke coach with built-in accelerometer (typical setup)" },
+              { value: "standalone-accel", label: "Standalone accel.",  desc: "External IMU strapped to the hull or rigger" },
+              { value: "none",             label: "None",               desc: "Oar-only session — no boat sensor recorded" },
+            ] as { value: BoatSensorType; label: string; desc: string }[]).map(opt => (
+              <button key={opt.value}
+                onClick={() => setBoatConfig(prev => ({ ...prev, boatSensorType: opt.value }))}
+                title={opt.desc}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  (boatConfig.boatSensorType ?? "stroke-coach") === opt.value
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background border-border text-foreground hover:border-primary/60"
+                }`}>
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* ── Boat sensor mounting position ────────────────────────────────── */}
+        {(boatConfig.boatSensorType ?? "stroke-coach") !== "none" && (
+        <div className="border-t pt-4 space-y-3">
+          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat sensor mounting position</p>
 
           {/* Visual boat diagram */}
           <div className="flex gap-6 flex-wrap items-start">
@@ -1778,9 +1827,11 @@ export default function Analyzer() {
               <p className="text-xs text-muted-foreground">Fore / aft</p>
               <div className="flex flex-col gap-1.5">
                 {([
-                  { value: "bow",       label: "Closer to bow" },
-                  { value: "center-fa", label: "Midship / center" },
-                  { value: "stern",     label: "Closer to stern" },
+                  { value: "bow",          label: "Closer to bow" },
+                  { value: "bow-rigger",   label: "On bow rigger" },
+                  { value: "center-fa",    label: "Midship / center" },
+                  { value: "stern-rigger", label: "On stern rigger" },
+                  { value: "stern",        label: "Closer to stern" },
                 ] as { value: SensorForeAft; label: string }[]).map(opt => (
                   <button key={opt.value}
                     onClick={() => setBoatConfig(prev => ({ ...prev, sensorForeAft: opt.value }))}
@@ -1854,7 +1905,13 @@ export default function Analyzer() {
                 {/* Sensor dot — moves with selection */}
                 <circle
                   cx={boatConfig.sensorLateral === "port" ? 30 : boatConfig.sensorLateral === "starboard" ? 50 : 40}
-                  cy={boatConfig.sensorForeAft  === "bow"  ? 42 : boatConfig.sensorForeAft  === "stern"    ? 148 : 90}
+                  cy={
+                      boatConfig.sensorForeAft === "bow"          ? 42
+                    : boatConfig.sensorForeAft === "bow-rigger"   ? 60
+                    : boatConfig.sensorForeAft === "stern-rigger" ? 130
+                    : boatConfig.sensorForeAft === "stern"        ? 148
+                    : 90
+                  }
                   r="5"
                   fill="hsl(var(--primary))"
                   stroke="hsl(var(--background))"
@@ -1865,9 +1922,61 @@ export default function Analyzer() {
           </div>
           <p className="text-xs text-muted-foreground">
             Bow is the narrow end that crosses the finish line first — rowers face stern (away from bow).
-            Off-centre mounting introduces pitch/roll crosstalk into the surge axis; recording the position lets the analyser flag affected data.
+            Off-centre mounting introduces pitch/roll crosstalk into the surge axis; rigger mounts in particular pick up
+            extra rotational motion from the oarlock. Recording the position lets the analyser flag affected data.
           </p>
         </div>
+        )}
+
+        {/* ── Oar accelerometers (team boats) ──────────────────────────────── */}
+        {activeBCInfo.seats > 1 && (
+          <div className="border-t pt-4 space-y-3">
+            <div className="flex items-baseline justify-between gap-3 flex-wrap">
+              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">
+                Oar accelerometers ({boatConfig.oarSensorSeats?.length ?? 0} of {activeBCInfo.seats})
+              </p>
+              {(boatConfig.oarSensorSeats?.length ?? 0) > 0 && (
+                <button
+                  onClick={() => setBoatConfig(prev => ({ ...prev, oarSensorSeats: [] }))}
+                  className="text-[11px] text-muted-foreground hover:text-destructive underline-offset-2 hover:underline">
+                  clear all
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Mark every seat that has an oar-mounted accelerometer. Used to label which oar stream belongs to which rower
+              when analysing crew sync — how rowers move together and relative to the boat.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {SEAT_NAMES(activeBCInfo.seats).map(s => {
+                const seats = boatConfig.oarSensorSeats ?? [];
+                const isOn = seats.includes(s.value);
+                return (
+                  <button key={s.value}
+                    onClick={() => setBoatConfig(prev => {
+                      const cur = prev.oarSensorSeats ?? [];
+                      const next = cur.includes(s.value) ? cur.filter(v => v !== s.value) : [...cur, s.value].sort((a, b) => a - b);
+                      return { ...prev, oarSensorSeats: next };
+                    })}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      isOn
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background border-border text-foreground hover:border-primary/60"
+                    }`}>
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+            {(boatConfig.oarSensorSeats?.length ?? 0) > 1 && (
+              <p className="text-[11px] text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/30 rounded-md px-2.5 py-2 leading-snug">
+                <Info className="h-3 w-3 inline-block mr-1 -mt-0.5" />
+                Multi-rower crew-sync analysis is coming. For now, the current upload analyses one oar stream at a time —
+                tag the seat in the description and upload each rower's file separately to compare them in the Trends tab.
+              </p>
+            )}
+          </div>
+        )}
 
         <p className="text-xs text-muted-foreground border-t pt-3">
           <span className="font-medium text-foreground">{boatConfigLabel(boatConfig)}</span>
