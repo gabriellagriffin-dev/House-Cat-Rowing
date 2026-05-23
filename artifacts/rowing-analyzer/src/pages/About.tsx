@@ -166,28 +166,8 @@ export default function About() {
           </CardContent>
         </Card>
 
-        {/* Sections */}
-        <div className="space-y-4">
-          {sections.map(s => {
-            const Icon = s.icon;
-            return (
-              <Card key={s.title}>
-                <CardContent className="p-5 flex gap-4 items-start">
-                  <div className="shrink-0 h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h2 className="font-semibold text-foreground mb-1.5">{s.title}</h2>
-                    <p className="text-sm text-muted-foreground leading-relaxed">{s.body}</p>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-
         {/* Sensor placement */}
-        <div className="mt-10">
+        <div className="mb-8">
           <div className="flex items-center gap-2 mb-3">
             <Wrench className="h-5 w-5 text-primary" />
             <h2 className="text-xl font-bold text-foreground">Where to put the sensors</h2>
@@ -251,6 +231,26 @@ export default function About() {
               </CardContent>
             </Card>
           </div>
+        </div>
+
+        {/* Sections */}
+        <div className="space-y-4">
+          {sections.map(s => {
+            const Icon = s.icon;
+            return (
+              <Card key={s.title}>
+                <CardContent className="p-5 flex gap-4 items-start">
+                  <div className="shrink-0 h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h2 className="font-semibold text-foreground mb-1.5">{s.title}</h2>
+                    <p className="text-sm text-muted-foreground leading-relaxed">{s.body}</p>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
 
         {/* Tips */}
