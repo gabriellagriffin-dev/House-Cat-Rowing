@@ -14,6 +14,9 @@ export const rowerProfilesTable = pgTable("rower_profiles", {
   height:           integer("height_cm"),
   weight:           integer("weight_kg"),
   bio:              text("bio").notNull().default(""),
+  age:              integer("age"),
+  pronouns:         text("pronouns").notNull().default(""),
+  discipline:       text("discipline").notNull().default("both"),         // "sweep" | "scull" | "both" | "coxswain" | "coach"
   updatedAt:        timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

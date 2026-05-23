@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { eq, asc } from "drizzle-orm";
+import { eq, asc, and, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
-import { db, rowerProfilesTable, rowerTeamHistoryTable } from "@workspace/db";
+import { db, rowerProfilesTable, rowerTeamHistoryTable, teamMembersTable, usersTable } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
@@ -9,6 +9,7 @@ const router = Router();
 const VALID_EXPERIENCE = new Set(["none", "beginner", "intermediate", "advanced", "elite"]);
 const VALID_SIDE = new Set(["port", "starboard", "either", "n/a"]);
 const VALID_HISTORY_ROLE = new Set(["rower", "coach", "coxswain"]);
+const VALID_DISCIPLINE = new Set(["sweep", "scull", "both", "coxswain", "coach"]);
 
 /** GET /api/users/me/rower-profile — returns profile + team history (JIT-creates profile) */
 router.get("/", requireAuth, async (req, res) => {
@@ -36,6 +37,9 @@ router.put("/", requireAuth, async (req, res) => {
     height?: number | null;
     weight?: number | null;
     bio?: string;
+    age?: number | null;
+    pronouns?: string;
+    discipline?: string;
   };
   const updates: Record<string, unknown> = {};
   if (b.sweepExperience && VALID_EXPERIENCE.has(b.sweepExperience)) updates.sweepExperience = b.sweepExperience;
@@ -45,6 +49,9 @@ router.put("/", requireAuth, async (req, res) => {
   if (b.height === null || typeof b.height === "number") updates.height = b.height;
   if (b.weight === null || typeof b.weight === "number") updates.weight = b.weight;
   if (typeof b.bio === "string") updates.bio = b.bio.slice(0, 1000);
+  if (b.age === null || (typeof b.age === "number" && b.age >= 0 && b.age < 130)) updates.age = b.age;
+  if (typeof b.pronouns === "string") updates.pronouns = b.pronouns.slice(0, 40);
+  if (b.discipline && VALID_DISCIPLINE.has(b.discipline)) updates.discipline = b.discipline;
 
   const [existing] = await db.select().from(rowerProfilesTable).where(eq(rowerProfilesTable.userId, userId));
   if (!existing) {
@@ -98,6 +105,74 @@ router.delete("/teams/:id", requireAuth, async (req, res) => {
   }
   await db.delete(rowerTeamHistoryTable).where(eq(rowerTeamHistoryTable.id, id));
   res.status(204).end();
+});
+
+/**
+ * GET /api/users/me/rower-profile/by-user/:userId
+ * Returns a teammate's profile + history + basic account info.
+ * Authorized only if the requester and the target share at least one team
+ * (or the requester is asking about themselves).
+ */
+router.get("/by-user/:userId", requireAuth, async (req, res) => {
+  const requesterId = (req as AuthedRequest).userId;
+  const targetId = req.params.userId as string;
+
+  if (targetId !== requesterId) {
+    // Check shared team
+    const myTeams = await db
+      .select({ teamId: teamMembersTable.teamId })
+      .from(teamMembersTable)
+      .where(eq(teamMembersTable.userId, requesterId));
+    const myTeamIds = myTeams.map(t => t.teamId);
+    if (myTeamIds.length === 0) {
+      res.status(403).json({ error: "Not on the same team" });
+      return;
+    }
+    const shared = await db
+      .select({ teamId: teamMembersTable.teamId })
+      .from(teamMembersTable)
+      .where(and(
+        eq(teamMembersTable.userId, targetId),
+        inArray(teamMembersTable.teamId, myTeamIds),
+      ));
+    if (shared.length === 0) {
+      res.status(403).json({ error: "Not on the same team" });
+      return;
+    }
+  }
+
+  const [account] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, targetId));
+  if (!account) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+  let [profile] = await db.select().from(rowerProfilesTable).where(eq(rowerProfilesTable.userId, targetId));
+  if (!profile) {
+    // Don't auto-create for someone else — return defaults shape via empty
+    profile = {
+      userId: targetId, sweepExperience: "none", scullExperience: "none",
+      sidePreference: "either", yearsRowing: null, height: null, weight: null,
+      bio: "", age: null, pronouns: "", discipline: "both",
+      updatedAt: new Date(),
+    };
+  }
+  const history = await db
+    .select()
+    .from(rowerTeamHistoryTable)
+    .where(eq(rowerTeamHistoryTable.userId, targetId))
+    .orderBy(asc(rowerTeamHistoryTable.startYear));
+
+  res.json({
+    account: {
+      clerkUserId: account.clerkUserId,
+      displayName: account.displayName,
+      role: account.role,
+      isCreator: account.isCreator,
+      creatorBadgeVisible: account.creatorBadgeVisible,
+    },
+    profile,
+    history,
+  });
 });
 
 export default router;

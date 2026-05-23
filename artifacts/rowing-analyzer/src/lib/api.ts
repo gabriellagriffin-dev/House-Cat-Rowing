@@ -145,8 +145,18 @@ export interface ApiRowerProfile {
   height: number | null;
   weight: number | null;
   bio: string;
+  age: number | null;
+  pronouns: string;
+  discipline: string;          // "sweep" | "scull" | "both" | "coxswain" | "coach"
   updatedAt: string;
 }
+export interface ApiPublicProfile {
+  account: { clerkUserId: string; displayName: string; role: string; isCreator: boolean; creatorBadgeVisible: boolean };
+  profile: ApiRowerProfile;
+  history: ApiRowerTeamHistory[];
+}
+export const getPublicRowerProfile = (userId: string): Promise<ApiPublicProfile> =>
+  apiFetch(`/users/me/rower-profile/by-user/${encodeURIComponent(userId)}`);
 export interface ApiRowerTeamHistory {
   id: string;
   userId: string;

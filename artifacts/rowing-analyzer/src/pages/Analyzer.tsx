@@ -26,6 +26,7 @@ import TeamPanel from "@/components/TeamPanel";
 import CrewRowsPanel from "@/components/CrewRowsPanel";
 import LiveRowPanel from "@/components/LiveRowPanel";
 import AdminPanel from "@/components/AdminPanel";
+import ProfilePanel from "@/components/ProfilePanel";
 import {
   loadLastBoatConfig, saveLastBoatConfig,
   listBoatPresets, saveBoatPreset, deleteBoatPreset, getBoatPreset, presetExists,
@@ -540,7 +541,7 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin">("upload");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin" | "profile">("upload");
   const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
@@ -2996,6 +2997,7 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Teams" },
+      ...(isSignedIn ? [{ id: "profile" as const, label: "Profile" }] : []),
       ...(accountUser?.isCreator ? [{ id: "admin" as const, label: "Admin" }] : []),
     ];
 
@@ -3049,6 +3051,12 @@ export default function Analyzer() {
 
         <main className="container mx-auto px-4 py-8">
           {activeTab === "admin"    && accountUser?.isCreator && <AdminPanel />}
+          {activeTab === "profile"  && isSignedIn && accountUser && (
+            <ProfilePanel
+              accountUser={accountUser}
+              onAccountUpdate={patch => setAccountUser(prev => prev ? { ...prev, ...patch } : prev)}
+            />
+          )}
           {activeTab === "upload"   && UploadTab}
           {activeTab === "live"     && (
             <LiveRowPanel

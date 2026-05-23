@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import TeammateProfileDialog from "@/components/TeammateProfileDialog";
 import {
   ApiTeamInfo, ApiSession, ApiTeamSummary,
   createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
@@ -25,6 +26,7 @@ export default function TeamPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copiedFor, setCopiedFor] = useState<string | null>(null);
+  const [viewingUserId, setViewingUserId] = useState<string | null>(null);
 
   const activeTeamId = teamInfo?.team.id ?? null;
 
@@ -146,8 +148,10 @@ export default function TeamPanel({
                       {members.map(m => {
                         const isMe = m.clerkUserId === myUserId;
                         return (
-                          <span key={m.clerkUserId}
-                            className={`px-2 py-1 rounded-md text-xs border flex items-center gap-1 ${
+                          <button key={m.clerkUserId}
+                            onClick={() => setViewingUserId(m.clerkUserId)}
+                            title="View profile"
+                            className={`px-2 py-1 rounded-md text-xs border flex items-center gap-1 transition-colors hover:bg-muted/60 cursor-pointer ${
                               isMe
                                 ? "bg-primary/10 border-primary/40 text-primary font-semibold"
                                 : "bg-background border-border text-foreground"
@@ -155,7 +159,7 @@ export default function TeamPanel({
                             {m.displayName || "(unnamed)"}
                             {m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
                             {isMe && <span className="text-[10px] opacity-70">you</span>}
-                          </span>
+                          </button>
                         );
                       })}
                     </div>
@@ -255,6 +259,7 @@ export default function TeamPanel({
           </CardContent>
         </Card>
       )}
+      {viewingUserId && <TeammateProfileDialog userId={viewingUserId} onClose={() => setViewingUserId(null)} />}
     </div>
   );
 }
