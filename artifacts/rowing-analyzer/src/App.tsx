@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import Analyzer from "@/pages/Analyzer";
 import Landing from "@/pages/Landing";
+import About from "@/pages/About";
 import NotFound from "@/pages/not-found";
 
 const queryClient = new QueryClient();
@@ -167,6 +168,7 @@ function ClerkProviderWithRoutes() {
               <Route path="/sign-in/*?" component={SignInPage} />
               <Route path="/sign-up/*?" component={SignUpPage} />
               <Route path="/app" component={AppRoute} />
+              <Route path="/about" component={About} />
               <Route component={NotFound} />
             </Switch>
             <Toaster />

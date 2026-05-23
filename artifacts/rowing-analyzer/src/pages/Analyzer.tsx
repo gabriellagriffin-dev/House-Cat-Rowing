@@ -5,7 +5,8 @@ import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle } from "lucide-react";
+import { useLocation } from "wouter";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
@@ -548,6 +549,7 @@ export default function Analyzer() {
   const [analysisEnd, setAnalysisEnd]         = useState("");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
+  const [, setLocation]                       = useLocation();
 
   // ── Account state ─────────────────────────────────────────────────────────
   const { isSignedIn, user: clerkUser }       = useUser();
@@ -3004,6 +3006,10 @@ export default function Analyzer() {
                 </button>
               ))}
             </nav>
+            <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={() => setLocation("/about")} title="How to use Rowing Analyzer">
+              <HelpCircle className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Help</span>
+            </Button>
             {isSignedIn && accountUser && (
               <UserMenu
                 role={accountUser.role}

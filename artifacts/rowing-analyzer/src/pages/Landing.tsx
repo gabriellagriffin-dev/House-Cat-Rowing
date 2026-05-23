@@ -14,6 +14,7 @@ export default function Landing() {
             <span className="font-bold text-foreground">Rowing Analyzer</span>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setLocation("/about")}>How it works</Button>
             <Button variant="ghost" size="sm" onClick={() => setLocation("/sign-in")}>Sign in</Button>
             <Button size="sm" onClick={() => setLocation("/sign-up")}>Get started</Button>
           </div>
