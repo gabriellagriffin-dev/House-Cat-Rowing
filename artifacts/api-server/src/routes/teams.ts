@@ -248,27 +248,87 @@ router.post("/:id/join-by-id", requireAuth, async (req, res) => {
   res.json({ ok: true, teamId: team.id });
 });
 
-/** PATCH /api/teams/:id/my-role — change my own role on a specific team. */
-router.patch("/:id/my-role", requireAuth, async (req, res) => {
-  const userId = (req as AuthedRequest).userId;
+/**
+ * PATCH /api/teams/:id/members/:userId/role — head coach assigns a member's per-team role.
+ * Only the team creator (head coach) may call this. The head coach's own role cannot be
+ * changed away from "coach"; transfer ownership first.
+ */
+router.patch("/:id/members/:userId/role", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
   const teamId = req.params.id as string;
+  const targetId = req.params.userId as string;
   const { role } = req.body as { role: string };
   if (role !== "rower" && role !== "coach") {
     res.status(400).json({ error: "role must be rower or coach" });
     return;
   }
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the head coach can change member roles" });
+    return;
+  }
+  if (targetId === team.createdBy && role !== "coach") {
+    res.status(400).json({ error: "The head coach is always a coach — transfer ownership first" });
+    return;
+  }
   const [membership] = await db.select().from(teamMembersTable).where(
-    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+    and(eq(teamMembersTable.userId, targetId), eq(teamMembersTable.teamId, teamId)),
   );
   if (!membership) {
-    res.status(403).json({ error: "Not a member of that team" });
+    res.status(404).json({ error: "User is not a member of that team" });
     return;
   }
   const [updated] = await db.update(teamMembersTable)
     .set({ role })
-    .where(and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)))
+    .where(and(eq(teamMembersTable.userId, targetId), eq(teamMembersTable.teamId, teamId)))
     .returning();
   res.json(updated);
+});
+
+/**
+ * POST /api/teams/:id/transfer-ownership — head coach hands the team over to another member.
+ * The new head coach is auto-promoted to "coach"; the previous head coach keeps their
+ * "coach" role but loses admin privileges (removing members, changing roles, transferring,
+ * regenerating the invite code).
+ */
+router.post("/:id/transfer-ownership", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const { userId: newOwnerId } = req.body as { userId: string };
+  if (!newOwnerId) {
+    res.status(400).json({ error: "userId required" });
+    return;
+  }
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the current head coach can transfer ownership" });
+    return;
+  }
+  if (newOwnerId === callerId) {
+    res.status(400).json({ error: "You're already the head coach" });
+    return;
+  }
+  const [targetMembership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, newOwnerId), eq(teamMembersTable.teamId, teamId)),
+  );
+  if (!targetMembership) {
+    res.status(400).json({ error: "New head coach must already be a team member" });
+    return;
+  }
+  await db.update(teamsTable).set({ createdBy: newOwnerId }).where(eq(teamsTable.id, teamId));
+  // Promote the new head coach to "coach" (they may have been a rower).
+  await db.update(teamMembersTable)
+    .set({ role: "coach" })
+    .where(and(eq(teamMembersTable.userId, newOwnerId), eq(teamMembersTable.teamId, teamId)));
+  res.json({ ok: true, teamId, newOwnerId });
 });
 
 /** DELETE /api/teams/:id/members/:userId — team creator removes a member. */

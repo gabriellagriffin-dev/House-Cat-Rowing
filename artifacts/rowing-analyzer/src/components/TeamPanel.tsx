@@ -9,6 +9,7 @@ import {
   createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
   removeTeamMember, regenerateTeamInviteCode,
   searchTeams, joinTeamById,
+  setMemberTeamRole, transferTeamOwnership,
   type ApiTeamSearchResult,
 } from "@/lib/api";
 
@@ -50,6 +51,26 @@ export default function TeamPanel({
     }, 250);
     return () => clearTimeout(t);
   }, [search]);
+
+  async function handleChangeRole(teamId: string, targetUserId: string, role: "rower" | "coach") {
+    setBusy(true); setError("");
+    try { await setMemberTeamRole(teamId, targetUserId, role); onTeamChanged(); }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : "Could not change role"); }
+    finally { setBusy(false); }
+  }
+
+  async function handleTransferOwnership(teamId: string, targetUserId: string, label: string) {
+    if (!confirm(
+      `Make ${label} the head coach of this team?\n\n`
+      + "You'll stay on the team as a coach, but you'll lose the ability to remove members, "
+      + "change roles, transfer ownership, or regenerate the invite code. This cannot be undone "
+      + "unless the new head coach transfers it back."
+    )) return;
+    setBusy(true); setError("");
+    try { await transferTeamOwnership(teamId, targetUserId); onTeamChanged(); }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : "Could not transfer ownership"); }
+    finally { setBusy(false); }
+  }
 
   async function handleJoinById(teamId: string) {
     setJoiningId(teamId);
@@ -162,7 +183,7 @@ export default function TeamPanel({
                         )}
                         {iOwn && (
                           <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40 flex items-center gap-0.5">
-                            <Crown className="h-2.5 w-2.5" /> Owner
+                            <Crown className="h-2.5 w-2.5" /> Head coach
                           </span>
                         )}
                       </CardTitle>
@@ -210,48 +231,89 @@ export default function TeamPanel({
                   {iOwn && (
                     <p className="text-[11px] text-muted-foreground -mt-1 flex items-center gap-1">
                       <Crown className="h-3 w-3 text-amber-500" />
-                      You own this team — share the invite code to add people, or click the X on a member to remove them.
+                      You're the head coach — assign each member's role, transfer the head-coach seat, or remove members below.
                     </p>
                   )}
 
                   {/* Members */}
                   <div>
                     <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Members</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {members.map(m => {
-                        const isMe = m.clerkUserId === myUserId;
-                        const isOwner = m.clerkUserId === team.createdBy;
-                        const canKick = iOwn && !isOwner;
-                        return (
-                          <span key={m.clerkUserId}
-                            className={`pl-2 pr-1 py-1 rounded-md text-xs border flex items-center gap-1 transition-colors ${
-                              isMe
-                                ? "bg-primary/10 border-primary/40 text-primary font-semibold"
-                                : "bg-background border-border text-foreground"
+                    {iOwn ? (
+                      <ul className="space-y-1.5">
+                        {members.map(m => {
+                          const isMe = m.clerkUserId === myUserId;
+                          const isHead = m.clerkUserId === team.createdBy;
+                          return (
+                            <li key={m.clerkUserId} className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                              isMe ? "bg-primary/5 border-primary/30" : "bg-background border-border"
                             }`}>
-                            <button
-                              onClick={() => setViewingUserId(m.clerkUserId)}
-                              title="View profile"
-                              className="flex items-center gap-1 hover:underline cursor-pointer">
-                              {m.displayName || "(unnamed)"}
-                              {isOwner && <Crown className="h-2.5 w-2.5 text-amber-500" />}
-                              {m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
-                              {isMe && <span className="text-[10px] opacity-70">you</span>}
-                            </button>
-                            {canKick && (
                               <button
-                                onClick={() => handleKick(team.id, m.clerkUserId, m.displayName || "this member")}
-                                disabled={busy}
-                                title="Remove from team"
-                                className="ml-0.5 p-0.5 rounded hover:bg-red-500/15 text-muted-foreground hover:text-red-500">
-                                <UserMinus className="h-3 w-3" />
+                                onClick={() => setViewingUserId(m.clerkUserId)}
+                                className="flex-1 min-w-0 text-left text-sm font-medium truncate hover:underline">
+                                {m.displayName || "(unnamed)"}
+                                {isMe && <span className="ml-1 text-[10px] text-muted-foreground font-normal">(you)</span>}
                               </button>
-                            )}
-                            {!canKick && <span className="w-1" />}
-                          </span>
-                        );
-                      })}
-                    </div>
+                              {isHead ? (
+                                <span className="text-[11px] px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-semibold inline-flex items-center gap-1">
+                                  <Crown className="h-3 w-3" /> Head coach
+                                </span>
+                              ) : (
+                                <>
+                                  <select
+                                    value={m.role === "coach" ? "coach" : "rower"}
+                                    onChange={e => handleChangeRole(team.id, m.clerkUserId, e.target.value as "rower" | "coach")}
+                                    disabled={busy}
+                                    className="text-xs border rounded-md px-1.5 py-1 bg-background"
+                                    title="Change role on this team">
+                                    <option value="rower">Rower</option>
+                                    <option value="coach">Coach</option>
+                                  </select>
+                                  <button
+                                    onClick={() => handleTransferOwnership(team.id, m.clerkUserId, m.displayName || "this member")}
+                                    disabled={busy}
+                                    title="Make head coach (transfer ownership)"
+                                    className="p-1 rounded hover:bg-amber-500/15 text-muted-foreground hover:text-amber-600">
+                                    <Crown className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleKick(team.id, m.clerkUserId, m.displayName || "this member")}
+                                    disabled={busy}
+                                    title="Remove from team"
+                                    className="p-1 rounded hover:bg-red-500/15 text-muted-foreground hover:text-red-500">
+                                    <UserMinus className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {members.map(m => {
+                          const isMe = m.clerkUserId === myUserId;
+                          const isHead = m.clerkUserId === team.createdBy;
+                          return (
+                            <span key={m.clerkUserId}
+                              className={`pl-2 pr-2 py-1 rounded-md text-xs border flex items-center gap-1 transition-colors ${
+                                isMe
+                                  ? "bg-primary/10 border-primary/40 text-primary font-semibold"
+                                  : "bg-background border-border text-foreground"
+                              }`}>
+                              <button
+                                onClick={() => setViewingUserId(m.clerkUserId)}
+                                title="View profile"
+                                className="flex items-center gap-1 hover:underline cursor-pointer">
+                                {m.displayName || "(unnamed)"}
+                                {isHead && <Crown className="h-2.5 w-2.5 text-amber-500" />}
+                                {!isHead && m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
+                                {isMe && <span className="text-[10px] opacity-70">you</span>}
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </CardContent>
               </Card>

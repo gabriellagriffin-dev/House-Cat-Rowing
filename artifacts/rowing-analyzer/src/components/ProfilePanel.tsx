@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon, Lock } from "lucide-react";
+import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon, Lock, Crown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   getRowerProfile, updateRowerProfile,
   addRowerTeamHistory, removeRowerTeamHistory,
-  updateMe, setMyTeamRole,
+  updateMe,
   type ApiRowerProfile, type ApiRowerTeamHistory, type ApiUser, type ApiTeamSummary,
 } from "@/lib/api";
 
@@ -39,6 +39,8 @@ interface Props {
   allTeams: ApiTeamSummary[];
   onTeamRoleChanged: () => void;
 }
+// Note: onTeamRoleChanged is kept for API stability but no longer used here —
+// per-team roles are now assigned by the head coach from the Team tab.
 
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
@@ -50,23 +52,7 @@ function Field({ label, children, hint }: { label: string; children: React.React
   );
 }
 
-export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams, onTeamRoleChanged }: Props) {
-  const [teamRolePending, setTeamRolePending] = useState<string | null>(null);
-  const [teamRoleError, setTeamRoleError]     = useState<string | null>(null);
-
-  async function changeTeamRole(teamId: string, role: "rower" | "coach") {
-    setTeamRolePending(teamId);
-    setTeamRoleError(null);
-    try {
-      await setMyTeamRole(teamId, role);
-      onTeamRoleChanged();
-    } catch (e) {
-      setTeamRoleError((e as Error).message);
-    } finally {
-      setTeamRolePending(null);
-    }
-  }
-
+export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }: Props) {
   const [loading, setLoading]   = useState(true);
   const [saving, setSaving]     = useState(false);
   const [error, setError]       = useState<string | null>(null);
@@ -300,43 +286,36 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams, o
         </div>
       </div>
 
-      {/* ── Per-team roles ──────────────────────────────────────── */}
+      {/* ── Per-team roles (read-only) ──────────────────────────── */}
       <div className="rounded-xl border bg-card p-4 shadow-sm space-y-3">
         <div>
           <h3 className="text-sm font-semibold flex items-center gap-2"><UsersIcon className="h-4 w-4 text-primary" /> Role on each of your teams</h3>
-          <p className="text-[11px] text-muted-foreground mt-0.5">You can be a rower on one team and a coach on another. Coaches see every workout shared with that team and can drill into per-rower stats.</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Your role on each team is set by that team's <span className="font-medium">head coach</span>. If you need a different role, ask them — or transfer / create your own team to be in charge.</p>
         </div>
-        {teamRoleError && <div className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-900/20 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-2 text-xs">{teamRoleError}</div>}
         {allTeams.length === 0 ? (
           <p className="text-xs text-muted-foreground py-2">You're not on any teams yet. Head to the Team tab to create or join one.</p>
         ) : (
           <ul className="space-y-2">
             {allTeams.map(({ team, myRole }) => {
-              const busy = teamRolePending === team.id;
+              const iAmHead = team.createdBy === accountUser.clerkUserId;
               return (
                 <li key={team.id} className="flex items-center gap-3 rounded-lg border bg-background px-3 py-2">
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold truncate">{team.name}</p>
                     <p className="text-[11px] text-muted-foreground">
-                      Currently {myRole === "coach" ? "coaching" : "rowing for"} this team
+                      {iAmHead ? "You're the head coach of this team" : `Currently ${myRole === "coach" ? "coaching" : "rowing for"} this team`}
                       {accountUser.teamId === team.id && <span className="ml-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 border border-sky-500/30">active</span>}
                     </p>
                   </div>
-                  <div className="inline-flex rounded-lg border bg-muted p-0.5 text-xs">
-                    {(["rower", "coach"] as const).map(r => (
-                      <button key={r}
-                        onClick={() => myRole !== r && !busy && changeTeamRole(team.id, r)}
-                        disabled={busy || myRole === r}
-                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                          myRole === r
-                            ? "bg-background shadow-sm text-foreground"
-                            : "text-muted-foreground hover:text-foreground disabled:opacity-50"
-                        }`}>
-                        {r === "coach" ? "Coach" : "Rower"}
-                      </button>
-                    ))}
-                  </div>
-                  {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+                  {iAmHead ? (
+                    <span className="text-[11px] px-2 py-1 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-semibold inline-flex items-center gap-1">
+                      <Crown className="h-3 w-3" /> Head coach
+                    </span>
+                  ) : (
+                    <span className="text-[11px] px-2 py-1 rounded-md bg-muted text-muted-foreground font-medium inline-flex items-center gap-1">
+                      <Lock className="h-3 w-3" /> {myRole === "coach" ? "Coach" : "Rower"}
+                    </span>
+                  )}
                 </li>
               );
             })}

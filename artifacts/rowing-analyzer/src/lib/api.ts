@@ -88,8 +88,10 @@ export interface ApiTeamSummary {
   members: ApiTeamMember[];
   myRole: string;
 }
-export const setMyTeamRole = (teamId: string, role: "rower" | "coach"): Promise<{ teamId: string; userId: string; role: string }> =>
-  apiFetch(`/teams/${encodeURIComponent(teamId)}/my-role`, { method: "PATCH", body: JSON.stringify({ role }) });
+export const setMemberTeamRole = (teamId: string, userId: string, role: "rower" | "coach"): Promise<{ teamId: string; userId: string; role: string }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}/role`, { method: "PATCH", body: JSON.stringify({ role }) });
+export const transferTeamOwnership = (teamId: string, newOwnerUserId: string): Promise<{ ok: true; teamId: string; newOwnerId: string }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/transfer-ownership`, { method: "POST", body: JSON.stringify({ userId: newOwnerUserId }) });
 
 export interface ApiTeamSearchResult {
   id: string;
