@@ -7,6 +7,7 @@ import crewRowsRouter from "./crew-rows";
 import rowerProfileRouter from "./rower-profile";
 import adminRouter from "./admin";
 import adminChatRouter from "./admin-chat";
+import coachChatRouter from "./coach-chat";
 
 const router: IRouter = Router();
 
@@ -18,5 +19,6 @@ router.use("/sessions", sessionsRouter);
 router.use("/crew-rows", crewRowsRouter);
 router.use("/admin", adminRouter);
 router.use("/admin/chat", adminChatRouter);
+router.use("/coach-chat", coachChatRouter);
 
 export default router;

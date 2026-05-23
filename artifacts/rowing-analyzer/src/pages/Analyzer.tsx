@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle, X, Loader2 } from "lucide-react";
+import { WorkoutCoachChat } from "@/components/WorkoutCoachChat";
 import { useLocation } from "wouter";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -4001,6 +4002,18 @@ export default function Analyzer() {
           <p className="text-muted-foreground text-sm">Set up your boat configuration, then upload an accelerometer file.</p>
         </div>
         {BoatConfigPanel}
+        {/* AI practice scribe — collects free-form context via short chat,
+            extracts a structured plan, and writes it into the workout
+            description so it travels with every uploaded session. */}
+        {isSignedIn && (
+          <WorkoutCoachChat
+            currentDescription={workoutDescription}
+            onApplyPlan={(text) => {
+              setWorkoutDescription(text);
+              toast({ title: "Added to workout description", description: "The captured plan will be saved with each upload." });
+            }}
+          />
+        )}
         {/* Workout description */}
         <div className="bg-card border rounded-xl p-5 space-y-2">
           <label className="text-sm font-semibold text-foreground" htmlFor="workout-desc">
@@ -4014,7 +4027,7 @@ export default function Analyzer() {
             onChange={e => setWorkoutDescription(e.target.value)}
             className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
           />
-          <p className="text-xs text-muted-foreground">{workoutDescription.length > 0 ? `${workoutDescription.length} characters` : "Describe the session, conditions, or coaching focus."}</p>
+          <p className="text-xs text-muted-foreground">{workoutDescription.length > 0 ? `${workoutDescription.length} characters` : "Describe the session, conditions, or coaching focus, or use the practice scribe above."}</p>
         </div>
 
         {/* Visibility chooser */}
