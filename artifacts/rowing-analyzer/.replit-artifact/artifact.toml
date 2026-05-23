@@ -1,6 +1,6 @@
 kind = "data-app"
 previewPath = "/"
-title = "Rowing Data Analyzer"
+title = "House Cat Rowing"
 version = "1.0.0"
 id = "artifacts/rowing-analyzer"
 router = "path"

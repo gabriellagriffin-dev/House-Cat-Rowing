@@ -1,6 +1,6 @@
 kind = "mobile"
 previewPath = "/rowing-mobile/"
-title = "Rowing Analyzer (Mobile)"
+title = "House Cat Rowing (Mobile)"
 version = "1.0.0"
 id = "artifacts/rowing-mobile"
 router = "expo-domain"
