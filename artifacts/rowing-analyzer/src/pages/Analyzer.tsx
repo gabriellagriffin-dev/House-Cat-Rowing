@@ -527,7 +527,6 @@ export default function Analyzer() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(() => loadLastBoatConfig(DEFAULT_BOAT_CONFIG) ?? DEFAULT_BOAT_CONFIG);
   const [boatPresets, setBoatPresets]         = useState<BoatPreset[]>(() => listBoatPresets());
-  const [newPresetName, setNewPresetName]     = useState("");
   const [selectedPresetName, setSelectedPresetName] = useState("");
   // Controlled disclosure for the advanced mounting section — initialised once from the
   // hydrated config so subsequent rerenders never override the user's expand/collapse choice.
@@ -1594,22 +1593,31 @@ export default function Analyzer() {
         toast({ title: "Preset loaded", description: `"${name}" applied to boat setup.` });
       }
     };
-    const handleSavePreset = () => {
-      const name = newPresetName.trim();
+    const handleAddNewPreset = () => {
+      const suggested = `Setup ${boatPresets.length + 1}`;
+      const name = window.prompt('Name this boat setup (e.g. "My 1x", "School 8+"):', suggested);
       if (!name) return;
-      if (presetExists(name)) {
-        const ok = window.confirm(`A preset named "${name}" already exists. Overwrite it?`);
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      if (presetExists(trimmed)) {
+        const ok = window.confirm(`A preset named "${trimmed}" already exists. Overwrite it with the current setup?`);
         if (!ok) return;
       }
-      const updated = saveBoatPreset(name, boatConfig);
+      const updated = saveBoatPreset(trimmed, boatConfig);
       setBoatPresets(updated);
-      setSelectedPresetName(name);
-      setNewPresetName("");
-      toast({ title: "Preset saved", description: `"${name}" — load it any time from the dropdown.` });
+      setSelectedPresetName(trimmed);
+      toast({ title: "Preset saved", description: `"${trimmed}" — click it any time to load.` });
+    };
+    const handleUpdatePreset = () => {
+      if (!selectedPresetName) return;
+      const updated = saveBoatPreset(selectedPresetName, boatConfig);
+      setBoatPresets(updated);
+      toast({ title: "Preset updated", description: `"${selectedPresetName}" now reflects your current setup.` });
     };
     const handleDeletePreset = () => {
       if (!selectedPresetName) return;
       const name = selectedPresetName;
+      if (!window.confirm(`Delete preset "${name}"? This can't be undone.`)) return;
       const updated = deleteBoatPreset(name);
       setBoatPresets(updated);
       setSelectedPresetName("");
@@ -1620,45 +1628,59 @@ export default function Analyzer() {
       <div className="bg-card border rounded-xl p-5 space-y-4">
         <p className="text-sm font-semibold text-foreground">Boat Setup</p>
 
-        {/* ── Presets — load / save named configs to skip re-entering details ── */}
-        <div className="bg-muted/30 border rounded-lg p-3 space-y-2">
+        {/* ── Presets — click a saved setup to load, or save the current one ── */}
+        <div className="bg-muted/30 border rounded-lg p-3 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <p className="text-xs font-medium text-foreground uppercase tracking-wide">Presets</p>
-            <p className="text-[11px] text-muted-foreground">Save this boat's setup once, then reuse with one click.</p>
+            <p className="text-xs font-medium text-foreground uppercase tracking-wide">Saved boat setups</p>
+            <p className="text-[11px] text-muted-foreground">Click a setup to load it, then edit any field below.</p>
           </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            <select
-              value={selectedPresetName}
-              onChange={e => { const v = e.target.value; if (v) handleLoadPreset(v); else setSelectedPresetName(""); }}
-              className="text-xs px-2 py-1.5 rounded border bg-background flex-1 min-w-[160px]">
-              <option value="">— Load a saved preset —</option>
-              {boatPresets.map(p => (
-                <option key={p.name} value={p.name}>{p.name}</option>
-              ))}
-            </select>
+          <div className="flex flex-wrap gap-1.5">
+            {boatPresets.map(p => {
+              const active = p.name === selectedPresetName;
+              return (
+                <button
+                  key={p.name}
+                  onClick={() => handleLoadPreset(p.name)}
+                  title={`Load "${p.name}" — ${boatConfigLabel(p.config)}`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    active
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-background border-border text-foreground hover:border-primary/60"
+                  }`}>
+                  {p.name}
+                </button>
+              );
+            })}
             <button
-              onClick={handleDeletePreset}
-              disabled={!selectedPresetName}
-              title={selectedPresetName ? `Delete "${selectedPresetName}"` : "Select a preset first"}
-              className="text-xs px-2.5 py-1.5 rounded border bg-background hover:border-destructive/60 disabled:opacity-40 disabled:cursor-not-allowed">
-              Delete
+              onClick={handleAddNewPreset}
+              title="Save the current boat setup as a new preset"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-dashed border-primary/60 text-primary bg-background hover:bg-primary/5 transition-colors">
+              + Add new
             </button>
           </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            <input
-              type="text"
-              placeholder='Name this setup (e.g. "My 1x", "School 8+")'
-              value={newPresetName}
-              onChange={e => setNewPresetName(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); handleSavePreset(); } }}
-              className="text-xs px-2 py-1.5 rounded border bg-background flex-1 min-w-[160px]" />
-            <button
-              onClick={handleSavePreset}
-              disabled={!newPresetName.trim()}
-              className="text-xs px-2.5 py-1.5 rounded border bg-primary text-primary-foreground border-primary hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed">
-              Save current setup
-            </button>
-          </div>
+          {selectedPresetName ? (
+            <div className="flex flex-wrap gap-2 items-center justify-between pt-1">
+              <p className="text-[11px] text-muted-foreground">
+                Editing <span className="font-semibold text-foreground">"{selectedPresetName}"</span> — change any field below, then update.
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  onClick={handleUpdatePreset}
+                  className="text-xs px-2.5 py-1 rounded border bg-primary text-primary-foreground border-primary hover:opacity-90">
+                  Update "{selectedPresetName}"
+                </button>
+                <button
+                  onClick={handleDeletePreset}
+                  className="text-xs px-2.5 py-1 rounded border bg-background text-foreground hover:border-destructive/60 hover:text-destructive">
+                  Delete
+                </button>
+              </div>
+            </div>
+          ) : boatPresets.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground pt-1">
+              No saved setups yet. Configure the boat below, then click <span className="font-medium text-foreground">+ Add new</span> to save it.
+            </p>
+          ) : null}
         </div>
 
         <div>
