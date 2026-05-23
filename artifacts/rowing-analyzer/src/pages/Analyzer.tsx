@@ -338,7 +338,7 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
 
 // ─── Boat configuration ───────────────────────────────────────────────────────
 
-type BoatClass = "1x" | "2x" | "2-" | "2+" | "4-" | "4+" | "4x" | "8+";
+type BoatClass = "1x" | "2x" | "2-" | "4-" | "4+" | "4x" | "8+";
 type RowingSide = "port" | "starboard" | "sculling";
 type ScullingOar = "port" | "starboard";
 
@@ -381,7 +381,6 @@ const BOAT_CLASSES: { value: BoatClass; label: string; seats: number; forcedSide
   { value: "1x", label: "Single",      seats: 1, forcedSide: "sculling" },
   { value: "2x", label: "Double",      seats: 2, forcedSide: "sculling" },
   { value: "2-", label: "Pair",        seats: 2 },
-  { value: "2+", label: "Coxed Pair",  seats: 2 },
   { value: "4x", label: "Quad",        seats: 4, forcedSide: "sculling" },
   { value: "4-", label: "Four",        seats: 4 },
   { value: "4+", label: "Coxed Four",  seats: 4 },
