@@ -550,11 +550,18 @@ interface SessionRecord {
   };
 }
 
-// Detect the active rowing window inside a raw recording. Trims phone
-// pickup/putdown noise from each end by finding the first/last 3-second run
-// where the moving sensor's 1-second RMS deviation sits in a "rowing-like"
-// band (excludes both silence AND large transient spikes). Capped at 60 s
-// from either end; never trims more than half the recording.
+// Detect the active rowing window inside a raw recording. Generic auto-trim
+// applied to every accelerometer upload — covers any non-rowing time at
+// either end, including:
+//   • phone pickup / putdown transients
+//   • idling on the dock or erg before starting
+//   • rowers winding down + leaving sensors recording for a while after
+//   • sensors not being turned off promptly at the end
+// Works by finding the first/last 3-second run where the moving sensor's
+// 1-second RMS deviation sits in a "rowing-like" band (excludes both silence
+// AND large transient spikes). Trim per side is capped at the smaller of
+// 25% of the recording or 180 s, and the overall safety net rejects any
+// trim that would drop more than half the data.
 function detectActiveWindow(data: DataPoint[]): { t0: number; t1: number } {
   const last = data.length - 1;
   const total = last >= 0 ? data[last].time : 0;
@@ -604,10 +611,17 @@ function detectActiveWindow(data: DataPoint[]): { t0: number; t1: number } {
   if (firstActive === -1 || lastActive === -1 || lastActive <= firstActive) return { t0: 0, t1: total };
   const detStart = data[firstActive].time;
   const detEnd = data[lastActive].time;
-  // Cap auto-trim to 60 s on either end; pad 0.5 s outward so we never clip the first/last stroke.
-  const t0 = Math.max(0, Math.min(detStart, 60) - 0.5);
-  const t1 = Math.min(total, total - Math.min(total - detEnd, 60) + 0.5);
-  // Safety: never auto-trim more than half the recording.
+  // Per-side trim cap scales with recording length: short pieces (60 s erg
+  // test) can only shed ~15 s per side, while long rows (60 min) can shed
+  // up to 15 min of warm-up / cool-down. Hard ceiling at 180 s so we never
+  // run away on weird sessions. 0.5 s outward pad so the first/last real
+  // stroke never gets clipped.
+  const cap = Math.min(180, total * 0.25);
+  const startGap = Math.min(detStart, cap);
+  const endGap   = Math.min(total - detEnd, cap);
+  const t0 = Math.max(0, startGap - 0.5);
+  const t1 = Math.min(total, total - endGap + 0.5);
+  // Safety: never auto-trim more than half the recording overall.
   if (t1 - t0 < total * 0.5) return { t0: 0, t1: total };
   return { t0, t1 };
 }
