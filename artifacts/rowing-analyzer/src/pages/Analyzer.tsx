@@ -1959,12 +1959,13 @@ export default function Analyzer() {
               { value: "single",   label: "Single oar sensor" },
               { value: "multiple", label: "Multiple oar sensors" },
             ] as { value: OarSensorMode; label: string }[]).map(opt => {
-              const disabled = opt.value === "multiple" && activeBCInfo.seats < 2;
+              const totalOars = activeBCInfo.seats * (boatConfig.side === "sculling" ? 2 : 1);
+              const disabled = opt.value === "multiple" && totalOars < 2;
               return (
                 <button key={opt.value}
                   disabled={disabled}
                   onClick={() => setBoatConfig(prev => ({ ...prev, oarSensorMode: opt.value }))}
-                  title={disabled ? "Multiple oar sensors require a team boat (2+ seats)" : undefined}
+                  title={disabled ? "Multiple oar sensors need at least two oars on the boat" : undefined}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                     disabled
                       ? "opacity-40 cursor-not-allowed bg-background border-border text-foreground"
@@ -1989,7 +1990,7 @@ export default function Analyzer() {
             </p>
           )}
 
-          {(boatConfig.oarSensorMode ?? "single") === "multiple" && activeBCInfo.seats > 1 && (
+          {(boatConfig.oarSensorMode ?? "single") === "multiple" && (activeBCInfo.seats * (boatConfig.side === "sculling" ? 2 : 1)) >= 2 && (
             <div className="space-y-2">
               <div className="flex items-baseline justify-between gap-3 flex-wrap">
                 <p className="text-[11px] text-muted-foreground">
