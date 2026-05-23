@@ -2917,8 +2917,8 @@ export default function Analyzer() {
 
     // ── Tab bar shell ─────────────────────────────────────────────────────────
     const tabs = [
-      { id: "upload"   as const, label: "Upload" },
       { id: "live"     as const, label: "Live Row" },
+      { id: "upload"   as const, label: "Upload Row Data" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
