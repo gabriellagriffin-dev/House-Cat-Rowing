@@ -1414,12 +1414,12 @@ export default function Analyzer() {
             { label: "Catch",     value: sm.avgCatchAngle !== undefined ? `${sm.avgCatchAngle.toFixed(1)}°` : "—" },
             { label: "Finish",    value: sm.avgFinishAngle !== undefined ? `${sm.avgFinishAngle.toFixed(1)}°` : "—" },
             { label: "Symmetry",  value: sm.symmetryScore !== undefined ? `${sm.symmetryScore.toFixed(0)}%` : "—" },
-            { label: "Force CV",  value: sm.forceCV !== undefined ? `${sm.forceCV.toFixed(1)}%` : "—" },
-            { label: "Rate CV",   value: sm.spmCV !== undefined ? `${sm.spmCV.toFixed(1)}%` : "—" },
+            { label: "Force CV",  value: sm.forceCV !== undefined ? `${sm.forceCV.toFixed(1)}%` : "—", help: "Coefficient of Variation in peak drive force across strokes (std ÷ mean). Lower = more consistent power. <15% is excellent." },
+            { label: "Rate CV",   value: sm.spmCV !== undefined ? `${sm.spmCV.toFixed(1)}%` : "—", help: "Coefficient of Variation in stroke rate (std ÷ mean). Lower = steadier rhythm. <8% is excellent." },
           ].map(k => (
             <Card key={k.label}>
               <CardContent className="p-3">
-                <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide">{k.label}</p>
+                <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide" title={k.help}>{k.label}</p>
                 <p className="text-sm font-bold mt-1 text-primary">{k.value}</p>
               </CardContent>
             </Card>
@@ -2638,13 +2638,13 @@ export default function Analyzer() {
                             </div>
                           )}
                           {s.summary.forceCV !== undefined && (
-                            <div>
+                            <div title="Coefficient of Variation in peak drive force across strokes (std ÷ mean). Lower = more consistent power. <15% is excellent.">
                               <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Force CV</p>
                               <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.forceCV.toFixed(1)}%</p>
                             </div>
                           )}
                           {s.summary.spmCV !== undefined && (
-                            <div>
+                            <div title="Coefficient of Variation in stroke rate across the piece (std ÷ mean). Lower = steadier rhythm. <8% is excellent.">
                               <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Rate CV</p>
                               <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.spmCV.toFixed(1)}%</p>
                             </div>
@@ -3377,46 +3377,56 @@ export default function Analyzer() {
         })()}
 
         {/* ── Consistency Score Cards ── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[
-            {
-              label: "Rate Consistency",
-              value: `${stats.spmCV.toFixed(1)}% CV`,
-              sub: stats.spmCV < 8 ? "Excellent" : stats.spmCV < 15 ? "Moderate" : "Variable",
-              color: stats.spmCV < 8 ? "text-green-600 dark:text-green-400" : stats.spmCV < 15 ? "text-orange-500" : "text-red-500",
-            },
-            {
-              label: "Force Consistency",
-              value: `${stats.forceCV.toFixed(1)}% CV`,
-              sub: stats.forceCV < 15 ? "Excellent" : stats.forceCV < 28 ? "Moderate" : "Variable",
-              color: stats.forceCV < 15 ? "text-green-600 dark:text-green-400" : stats.forceCV < 28 ? "text-orange-500" : "text-red-500",
-            },
-            {
-              label: "Avg Symmetry",
-              value: `${stats.avgSymmetry.toFixed(1)}%`,
-              sub: stats.avgSymmetry > 85 ? "Balanced" : stats.avgSymmetry > 70 ? "Slight imbalance" : "Imbalanced",
-              color: stats.avgSymmetry > 85 ? "text-green-600 dark:text-green-400" : stats.avgSymmetry > 70 ? "text-orange-500" : "text-red-500",
-            },
-            {
-              label: "Fatigue Trend",
-              value: `${stats.forceTrendPct > 0 ? "+" : ""}${stats.forceTrendPct.toFixed(1)}%`,
-              sub: Math.abs(stats.forceTrendPct) < 5 ? "Stable" : stats.forceTrendPct < 0 ? "Declining" : "Improving",
-              color: Math.abs(stats.forceTrendPct) < 5 ? "text-green-600 dark:text-green-400" : stats.forceTrendPct < -10 ? "text-red-500" : "text-orange-500",
-              icon: Math.abs(stats.forceTrendPct) < 5
-                ? <Minus className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
-                : stats.forceTrendPct < 0
-                  ? <TrendingDown className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
-                  : <TrendingUp className="h-4 w-4 inline-block mb-0.5 mr-0.5" />,
-            },
-          ].map(({ label, value, sub, color, icon }) => (
-            <Card key={label}>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
-                <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{icon}{value}</p>
-                <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
-              </CardContent>
-            </Card>
-          ))}
+        <div className="space-y-2">
+          <p className="text-[11px] text-muted-foreground">
+            <span className="font-semibold text-foreground">CV</span> = Coefficient of Variation (standard deviation ÷ mean, as %).
+            Lower means more consistent stroke-to-stroke. Rate CV under 8% and Force CV under 15% are excellent.
+          </p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {[
+              {
+                label: "Rate Consistency",
+                value: `${stats.spmCV.toFixed(1)}% CV`,
+                sub: stats.spmCV < 8 ? "Excellent" : stats.spmCV < 15 ? "Moderate" : "Variable",
+                color: stats.spmCV < 8 ? "text-green-600 dark:text-green-400" : stats.spmCV < 15 ? "text-orange-500" : "text-red-500",
+                help: "Coefficient of Variation in stroke rate (std ÷ mean). Lower = steadier rhythm.",
+              },
+              {
+                label: "Force Consistency",
+                value: `${stats.forceCV.toFixed(1)}% CV`,
+                sub: stats.forceCV < 15 ? "Excellent" : stats.forceCV < 28 ? "Moderate" : "Variable",
+                color: stats.forceCV < 15 ? "text-green-600 dark:text-green-400" : stats.forceCV < 28 ? "text-orange-500" : "text-red-500",
+                help: "Coefficient of Variation in peak drive force (std ÷ mean). Lower = more repeatable power.",
+              },
+              {
+                label: "Avg Symmetry",
+                value: `${stats.avgSymmetry.toFixed(1)}%`,
+                sub: stats.avgSymmetry > 85 ? "Balanced" : stats.avgSymmetry > 70 ? "Slight imbalance" : "Imbalanced",
+                color: stats.avgSymmetry > 85 ? "text-green-600 dark:text-green-400" : stats.avgSymmetry > 70 ? "text-orange-500" : "text-red-500",
+                help: "Left/right balance of the stroke. 100% = perfectly even.",
+              },
+              {
+                label: "Fatigue Trend",
+                value: `${stats.forceTrendPct > 0 ? "+" : ""}${stats.forceTrendPct.toFixed(1)}%`,
+                sub: Math.abs(stats.forceTrendPct) < 5 ? "Stable" : stats.forceTrendPct < 0 ? "Declining" : "Improving",
+                color: Math.abs(stats.forceTrendPct) < 5 ? "text-green-600 dark:text-green-400" : stats.forceTrendPct < -10 ? "text-red-500" : "text-orange-500",
+                help: "Change in average peak force from the first half of the piece to the second half.",
+                icon: Math.abs(stats.forceTrendPct) < 5
+                  ? <Minus className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
+                  : stats.forceTrendPct < 0
+                    ? <TrendingDown className="h-4 w-4 inline-block mb-0.5 mr-0.5" />
+                    : <TrendingUp className="h-4 w-4 inline-block mb-0.5 mr-0.5" />,
+              },
+            ].map(({ label, value, sub, color, icon, help }) => (
+              <Card key={label}>
+                <CardContent className="p-4">
+                  <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide" title={help}>{label}</p>
+                  <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{icon}{value}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
         </div>
 
         {/* ── Catch / Finish Angle Cards ── */}
