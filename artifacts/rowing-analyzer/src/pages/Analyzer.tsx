@@ -25,6 +25,7 @@ import UserMenu from "@/components/UserMenu";
 import TeamPanel from "@/components/TeamPanel";
 import CrewRowsPanel from "@/components/CrewRowsPanel";
 import LiveRowPanel from "@/components/LiveRowPanel";
+import AdminPanel from "@/components/AdminPanel";
 import {
   loadLastBoatConfig, saveLastBoatConfig,
   listBoatPresets, saveBoatPreset, deleteBoatPreset, getBoatPreset, presetExists,
@@ -539,7 +540,7 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live">("upload");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin">("upload");
   const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
@@ -2995,6 +2996,7 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Teams" },
+      ...(accountUser?.isCreator ? [{ id: "admin" as const, label: "Admin" }] : []),
     ];
 
     return (
@@ -3046,6 +3048,7 @@ export default function Analyzer() {
         </header>
 
         <main className="container mx-auto px-4 py-8">
+          {activeTab === "admin"    && accountUser?.isCreator && <AdminPanel />}
           {activeTab === "upload"   && UploadTab}
           {activeTab === "live"     && (
             <LiveRowPanel

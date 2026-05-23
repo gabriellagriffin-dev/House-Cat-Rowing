@@ -57,8 +57,20 @@ export interface ApiSession {
 
 // Users
 export const getMe = (): Promise<ApiUser> => apiFetch("/users/me");
-export const updateMe = (body: { displayName?: string; role?: string }): Promise<ApiUser> =>
+export const updateMe = (body: { displayName?: string; role?: string; creatorBadgeVisible?: boolean }): Promise<ApiUser> =>
   apiFetch("/users/me", { method: "PUT", body: JSON.stringify(body) });
+
+// Admin (creator-only)
+export interface AdminStats {
+  users:    { total: number; coaches: number; rowers: number; creators: number; newLast7Days: number; latestSignupAt: string | null };
+  sessions: { total: number; last24h: number; last7Days: number; sharedWithTeam: number; latestAt: string | null; avgStrokeRate: number | null; avgStrokeCount: number | null; avgDurationSec: number | null };
+  teams:    { total: number };
+  crewRows: { total: number };
+  serverTime:    string;
+  nodeVersion:   string;
+  uptimeSeconds: number;
+}
+export const getAdminStats = (): Promise<AdminStats> => apiFetch("/admin/stats");
 
 // Teams
 export interface ApiTeamSummary {
