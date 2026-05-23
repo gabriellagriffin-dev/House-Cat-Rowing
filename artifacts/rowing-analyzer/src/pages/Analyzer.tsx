@@ -422,7 +422,7 @@ function boatConfigLabel(cfg: BoatConfig): string {
   const seatLabel = cfg.seatNumber === 1 ? "Stroke" :
     cfg.seatNumber === (bc?.seats ?? 1) ? "Bow" : `Seat ${cfg.seatNumber}`;
   const sideLabel = cfg.side === "sculling"
-    ? `Sculling — ${cfg.scullingOar === "port" ? "Port (left)" : "Starboard (right)"} oar sensor`
+    ? `Sculling — ${cfg.scullingOar === "port" ? "Port (rower's right)" : "Starboard (rower's left)"} oar sensor`
     : `${cfg.side === "port" ? "Port" : "Starboard"} blade · ${cfg.riggerPosition === "bow" ? "Bow rigger" : "Stern rigger"}`;
   const speedLabel = cfg.speedSource === "gps" ? " · GPS speed"
     : cfg.speedSource === "impeller" ? ` · Impeller #${cfg.impellerNumber ?? "?"}`
@@ -1701,7 +1701,7 @@ export default function Analyzer() {
                         ? side === "port" ? "bg-red-500 text-white border-red-500" : "bg-green-600 text-white border-green-600"
                         : "bg-background border-border text-foreground hover:border-primary/60"
                     }`}>
-                    {side === "port" ? "Port (left)" : "Starboard (right)"}
+                    {side === "port" ? "Port (rower's right)" : "Starboard (rower's left)"}
                   </button>
                 ))}
               </div>
@@ -1741,7 +1741,7 @@ export default function Analyzer() {
                         ? oar === "port" ? "bg-red-500 text-white border-red-500" : "bg-green-600 text-white border-green-600"
                         : "bg-background border-border text-foreground hover:border-primary/60"
                     }`}>
-                    {oar === "port" ? "Port oar (left)" : "Starboard oar (right)"}
+                    {oar === "port" ? "Port oar (rower's right)" : "Starboard oar (rower's left)"}
                   </button>
                 ))}
               </div>
@@ -1987,9 +1987,9 @@ export default function Analyzer() {
                   <p className="text-[11px] text-muted-foreground">Port, starboard, or centre-line of the hull.</p>
                   <div className="flex flex-wrap gap-2">
                     {([
-                      { value: "port",       label: "Port (left)" },
+                      { value: "port",       label: "Port (rower's right)" },
                       { value: "center-lat", label: "Centre" },
-                      { value: "starboard",  label: "Starboard (right)" },
+                      { value: "starboard",  label: "Starboard (rower's left)" },
                     ] as { value: SensorLateral; label: string }[]).map(opt => (
                       <button key={opt.value}
                         onClick={() => setBoatConfig(prev => ({ ...prev, sensorLateral: opt.value }))}

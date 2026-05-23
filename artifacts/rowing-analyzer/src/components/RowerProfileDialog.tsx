@@ -9,8 +9,8 @@ import {
 
 const EXPERIENCE = ["none", "beginner", "intermediate", "advanced", "elite"] as const;
 const SIDES = [
-  { value: "port",      label: "Port (left)"   },
-  { value: "starboard", label: "Starboard (right)" },
+  { value: "port",      label: "Port (rower's right)"   },
+  { value: "starboard", label: "Starboard (rower's left)" },
   { value: "either",    label: "Either / both" },
   { value: "n/a",       label: "Sculling only" },
 ] as const;
