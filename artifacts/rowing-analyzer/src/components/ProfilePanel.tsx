@@ -261,13 +261,13 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
       <div className="rounded-xl border bg-card p-4 shadow-sm space-y-3">
         <h3 className="text-sm font-semibold flex items-center gap-2"><Sparkles className="h-4 w-4 text-primary" /> Role & discipline</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Default role" hint="Used when you join a new team. Set a per-team role below to override.">
+          <Field label="Account role" hint="Just for display on your profile card. Your role on each team is set by that team's head coach (see below).">
             <div className="flex gap-2">
               {(["rower", "coach"] as const).map(r => (
                 <button key={r} onClick={() => setRole(r)}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                     role === r ? "bg-sky-500 text-white border-sky-500" : "bg-background hover:border-sky-400"
-                  }`}>{r === "coach" ? "Coach" : "Rower"}</button>
+                  }`}>{r === "coach" ? "Coach" : "Athlete"}</button>
               ))}
             </div>
           </Field>
@@ -315,7 +315,7 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold truncate">{team.name}</p>
                     <p className="text-[11px] text-muted-foreground">
-                      {iAmHead ? "You're the head coach of this team" : `Currently ${myRole === "coach" ? "coaching" : "rowing for"} this team`}
+                      {iAmHead ? "You're the head coach of this team" : `Currently ${myRole === "coach" ? "coaching" : "an athlete on"} this team`}
                       {accountUser.teamId === team.id && <span className="ml-1.5 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 border border-sky-500/30">active</span>}
                     </p>
                   </div>
@@ -325,7 +325,7 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
                     </span>
                   ) : (
                     <span className="text-[11px] px-2 py-1 rounded-md bg-muted text-muted-foreground font-medium inline-flex items-center gap-1">
-                      <Lock className="h-3 w-3" /> {myRole === "coach" ? "Coach" : "Rower"}
+                      <Lock className="h-3 w-3" /> {myRole === "coach" ? "Coach" : "Athlete"}
                     </span>
                   )}
                 </li>

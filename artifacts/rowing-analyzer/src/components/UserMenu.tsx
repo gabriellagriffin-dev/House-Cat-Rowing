@@ -81,7 +81,7 @@ export default function UserMenu({ role, displayName, isCreator = false, creator
                     : "bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300"
                 }`}>
                   {role === "coach" ? <Users className="h-3 w-3" /> : <User className="h-3 w-3" />}
-                  {role === "coach" ? "Coach" : "Rower"}
+                  {role === "coach" ? "Coach" : "Athlete"}
                 </span>
                 {isCreator && creatorBadgeVisible && (
                   <span className="mt-1.5 ml-1.5 inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
@@ -140,7 +140,7 @@ export default function UserMenu({ role, displayName, isCreator = false, creator
                           : "bg-background border-border text-foreground hover:border-sky-400"
                       }`}
                     >
-                      {r === "coach" ? "Coach" : "Rower"}
+                      {r === "coach" ? "Coach" : "Athlete"}
                     </button>
                   ))}
                 </div>

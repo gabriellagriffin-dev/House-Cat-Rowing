@@ -21,9 +21,9 @@ const SIDE_LABEL: Record<string, string> = {
 };
 
 export default function CoachPanel({ myUserId, allTeams, teamSessions, formatDuration }: Props) {
-  // Teams I created (head coach of)
+  // Teams where I have the "coach" per-team role (head coach is always a coach).
   const ownedTeams = useMemo(
-    () => allTeams.filter(t => t.team.createdBy === myUserId),
+    () => allTeams.filter(t => t.myRole === "coach" || t.team.createdBy === myUserId),
     [allTeams, myUserId],
   );
 
@@ -44,8 +44,8 @@ export default function CoachPanel({ myUserId, allTeams, teamSessions, formatDur
         <Crown className="h-10 w-10 text-muted-foreground/40" />
         <p className="font-semibold">No teams to coach</p>
         <p className="text-sm text-muted-foreground">
-          This tab shows the public profile of every member on the teams you've created. Create a team from the Teams tab
-          (you'll automatically be the head coach) to start coaching here.
+          This tab shows the public profile of every member on teams where you're a coach. Either create your own team
+          (you'll automatically be the head coach) or ask a head coach to promote you to "coach" on their team.
         </p>
       </div>
     );

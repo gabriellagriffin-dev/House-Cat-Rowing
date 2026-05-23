@@ -22,7 +22,7 @@ export type Team = typeof teamsTable.$inferSelect;
 export const teamMembersTable = pgTable("team_members", {
   teamId:    text("team_id").notNull(),     // FK -> teams.id
   userId:    text("user_id").notNull(),     // FK -> users.clerk_user_id
-  role:      text("role").notNull().default("rower"),  // "rower" | "coach"
+  role:      text("role").notNull().default("athlete"),  // "athlete" | "coach" (legacy rows may say "rower" — treated as athlete)
   joinedAt:  timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => ({ pk: primaryKey({ columns: [t.teamId, t.userId] }) }));
 

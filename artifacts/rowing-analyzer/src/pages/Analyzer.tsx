@@ -1287,7 +1287,13 @@ export default function Analyzer() {
       setSessionVisibility(new Map(saved.map(s => [s.id, s.visibility as "private" | "team"])));
       setTeamInfo(team);
       setAllTeams(teams);
-      if (team && me.role === "coach") {
+      // Fetch team-shared sessions only if I'm a coach (per-team role) or head coach
+      // on the active team. Account-level role is no longer used to gate this.
+      const activeTeamEntry = team ? teams.find(t => t.team.id === team.team.id) : undefined;
+      const canSeeTeamSessions = !!team && !!activeTeamEntry && (
+        activeTeamEntry.myRole === "coach" || activeTeamEntry.team.createdBy === me.clerkUserId
+      );
+      if (canSeeTeamSessions) {
         const ts = await getTeamSessions();
         setTeamSessions(ts);
       } else {
@@ -3047,7 +3053,7 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Teams" },
-      ...(isSignedIn && accountUser && allTeams.some(t => t.team.createdBy === accountUser.clerkUserId)
+      ...(isSignedIn && accountUser && allTeams.some(t => t.myRole === "coach" || t.team.createdBy === accountUser.clerkUserId)
         ? [{ id: "coach" as const, label: "Coach" }]
         : []),
       ...(isSignedIn ? [{ id: "profile" as const, label: "Profile" }] : []),
@@ -3169,7 +3175,7 @@ export default function Analyzer() {
                       userRole={
                         (teamInfo && allTeams.find(t => t.team.id === teamInfo.team.id)?.myRole)
                         ?? accountUser?.role
-                        ?? "rower"
+                        ?? "athlete"
                       }
                       myUserId={accountUser?.clerkUserId ?? ""}
                       onTeamChanged={syncAccount}

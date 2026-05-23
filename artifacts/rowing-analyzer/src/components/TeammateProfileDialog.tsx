@@ -70,7 +70,7 @@ export default function TeammateProfileDialog({ userId, onClose }: Props) {
                     data.account.role === "coach"
                       ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
                       : "bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300"
-                  }`}>{data.account.role === "coach" ? "Coach" : "Rower"}</span>
+                  }`}>{data.account.role === "coach" ? "Coach" : "Athlete"}</span>
                 </div>
               </div>
 

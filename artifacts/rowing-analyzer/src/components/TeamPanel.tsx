@@ -52,7 +52,7 @@ export default function TeamPanel({
     return () => clearTimeout(t);
   }, [search]);
 
-  async function handleChangeRole(teamId: string, targetUserId: string, role: "rower" | "coach") {
+  async function handleChangeRole(teamId: string, targetUserId: string, role: "athlete" | "coach") {
     setBusy(true); setError("");
     try { await setMemberTeamRole(teamId, targetUserId, role); onTeamChanged(); }
     catch (e: unknown) { setError(e instanceof Error ? e.message : "Could not change role"); }
@@ -260,12 +260,12 @@ export default function TeamPanel({
                               ) : (
                                 <>
                                   <select
-                                    value={m.role === "coach" ? "coach" : "rower"}
-                                    onChange={e => handleChangeRole(team.id, m.clerkUserId, e.target.value as "rower" | "coach")}
+                                    value={m.role === "coach" ? "coach" : "athlete"}
+                                    onChange={e => handleChangeRole(team.id, m.clerkUserId, e.target.value as "athlete" | "coach")}
                                     disabled={busy}
                                     className="text-xs border rounded-md px-1.5 py-1 bg-background"
                                     title="Change role on this team">
-                                    <option value="rower">Rower</option>
+                                    <option value="athlete">Athlete</option>
                                     <option value="coach">Coach</option>
                                   </select>
                                   <button

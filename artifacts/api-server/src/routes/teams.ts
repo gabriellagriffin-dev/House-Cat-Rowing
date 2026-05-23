@@ -36,7 +36,7 @@ async function ensureLegacyMembership(userId: string): Promise<void> {
     await db.insert(teamMembersTable).values({
       teamId: me.teamId,
       userId,
-      role: me.role,
+      role: me.role === "coach" ? "coach" : "athlete",
     }).onConflictDoNothing();
   }
 }
@@ -52,7 +52,8 @@ router.post("/", requireAuth, async (req, res) => {
   const id = crypto.randomUUID();
   const inviteCode = makeCode();
   const [team] = await db.insert(teamsTable).values({ id, name: name.trim(), inviteCode, createdBy: userId }).returning();
-  await db.insert(teamMembersTable).values({ teamId: id, userId, role: "rower" }).onConflictDoNothing();
+  // Creator becomes the head coach, so their per-team role is "coach".
+  await db.insert(teamMembersTable).values({ teamId: id, userId, role: "coach" }).onConflictDoNothing();
   await db.update(usersTable).set({ teamId: id }).where(eq(usersTable.clerkUserId, userId));
   res.json(team);
 });
@@ -70,7 +71,8 @@ router.post("/join", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Team not found" });
     return;
   }
-  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "rower" }).onConflictDoNothing();
+  // New members join as athletes by default; head coach can promote to "coach".
+  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "athlete" }).onConflictDoNothing();
   const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!me?.teamId) {
     await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
@@ -188,7 +190,7 @@ router.get("/all", requireAuth, async (req, res) => {
         return publicMember(u, m.role);
       })
       .filter((u): u is NonNullable<typeof u> => !!u);
-    return { team, members, myRole: myRoleByTeam.get(team.id) ?? "rower" };
+    return { team, members, myRole: myRoleByTeam.get(team.id) ?? "athlete" };
   });
   res.json(out);
 });
@@ -240,7 +242,7 @@ router.post("/:id/join-by-id", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Team not found" });
     return;
   }
-  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "rower" }).onConflictDoNothing();
+  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "athlete" }).onConflictDoNothing();
   const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!me?.teamId) {
     await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
@@ -257,9 +259,11 @@ router.patch("/:id/members/:userId/role", requireAuth, async (req, res) => {
   const callerId = (req as AuthedRequest).userId;
   const teamId = req.params.id as string;
   const targetId = req.params.userId as string;
-  const { role } = req.body as { role: string };
-  if (role !== "rower" && role !== "coach") {
-    res.status(400).json({ error: "role must be rower or coach" });
+  const { role: rawRole } = req.body as { role: string };
+  // Accept "rower" as a legacy alias for "athlete".
+  const role = rawRole === "rower" ? "athlete" : rawRole;
+  if (role !== "athlete" && role !== "coach") {
+    res.status(400).json({ error: "role must be athlete or coach" });
     return;
   }
   const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
@@ -400,6 +404,14 @@ router.get("/sessions", requireAuth, async (req, res) => {
   );
   if (!membership) {
     res.status(403).json({ error: "Not a member of active team" });
+    return;
+  }
+  // Only coaches (per-team role) and the head coach can see every team-mate's shared workouts.
+  const [activeTeam] = await db.select().from(teamsTable).where(eq(teamsTable.id, me.teamId));
+  const isHeadCoach = activeTeam?.createdBy === userId;
+  const isCoach = membership.role === "coach";
+  if (!isCoach && !isHeadCoach) {
+    res.status(403).json({ error: "Only coaches can view team-shared sessions" });
     return;
   }
   const teamSessions = await db
