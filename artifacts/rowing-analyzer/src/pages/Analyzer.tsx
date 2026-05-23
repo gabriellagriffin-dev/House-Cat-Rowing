@@ -448,10 +448,13 @@ interface SessionRecord {
     symmetryScore?: number;
     forceCV?: number;
     spmCV?: number;
-    forceTrendPct?: number;
+    forceTrendPct?: number;        // negative = fatigue (force declined)
     popupCount?: number;
     avgArcDeg?: number;
-    avgStrokeLength?: number;
+    avgStrokeLength?: number;      // metres
+    avgCatchAngle?: number;        // degrees
+    avgFinishAngle?: number;       // degrees
+    avgPeakForce?: number;         // mean per-stroke peak |a|
     insights?: Insight[];
   };
 }
@@ -1119,6 +1122,7 @@ export default function Analyzer() {
       phases, deviationGroups,
       drillSegments, totalDrillTime,
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
+      avgPeakForce: forceMean,
       inboardM: INBOARD_M,
     };
   }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm]);
@@ -1213,6 +1217,9 @@ export default function Analyzer() {
       popupCount:      stats.popupCount,
       avgArcDeg:       stats.avgArcDeg,
       avgStrokeLength: stats.avgStrokeLength,
+      avgCatchAngle:   stats.avgCatchAngle,
+      avgFinishAngle:  stats.avgFinishAngle,
+      avgPeakForce:    stats.avgPeakForce,
       insights:        stats.insights,
     };
     const existing = activeSession.summary;
@@ -1901,9 +1908,58 @@ export default function Analyzer() {
                           <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
                         </div>
                       </div>
-                      {/* Optional enriched metric row — only when full analysis has run */}
-                      {(s.summary.symmetryScore !== undefined || s.summary.avgStrokeLength !== undefined || s.summary.forceCV !== undefined) && (
-                        <div className="grid grid-cols-3 gap-2 text-center mt-2">
+                      {/* Optional enriched metric grid — only when full analysis has run */}
+                      {(s.summary.symmetryScore !== undefined
+                        || s.summary.avgStrokeLength !== undefined
+                        || s.summary.forceCV !== undefined
+                        || s.summary.avgCatchAngle !== undefined
+                        || s.summary.avgFinishAngle !== undefined
+                        || s.summary.avgPeakForce !== undefined
+                        || s.summary.forceTrendPct !== undefined
+                        || s.summary.avgArcDeg !== undefined) && (
+                        <div className="grid grid-cols-3 gap-x-2 gap-y-2 text-center mt-3 pt-3 border-t">
+                          {s.summary.forceTrendPct !== undefined && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Fatigue</p>
+                              <p className={`font-semibold text-xs mt-0.5 ${
+                                s.summary.forceTrendPct <= -15 ? "text-red-500"
+                                : s.summary.forceTrendPct < 0  ? "text-orange-500"
+                                : "text-green-600 dark:text-green-400"
+                              }`}>
+                                {s.summary.forceTrendPct > 0 ? "+" : ""}{s.summary.forceTrendPct.toFixed(0)}%
+                              </p>
+                            </div>
+                          )}
+                          {s.summary.avgArcDeg !== undefined && s.summary.avgArcDeg > 0 && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Arc</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.avgArcDeg.toFixed(1)}°</p>
+                            </div>
+                          )}
+                          {s.summary.avgStrokeLength !== undefined && s.summary.avgStrokeLength > 0 && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Stroke Len</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{Math.round(s.summary.avgStrokeLength * 100)} cm</p>
+                            </div>
+                          )}
+                          {s.summary.avgPeakForce !== undefined && s.summary.avgPeakForce > 0 && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Avg Force</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.avgPeakForce.toFixed(2)}</p>
+                            </div>
+                          )}
+                          {s.summary.avgCatchAngle !== undefined && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Catch</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.avgCatchAngle.toFixed(1)}°</p>
+                            </div>
+                          )}
+                          {s.summary.avgFinishAngle !== undefined && (
+                            <div>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Finish</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.avgFinishAngle.toFixed(1)}°</p>
+                            </div>
+                          )}
                           {s.summary.symmetryScore !== undefined && (
                             <div>
                               <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Symmetry</p>
@@ -1916,10 +1972,10 @@ export default function Analyzer() {
                               <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.forceCV.toFixed(1)}%</p>
                             </div>
                           )}
-                          {s.summary.avgStrokeLength !== undefined && s.summary.avgStrokeLength > 0 && (
+                          {s.summary.spmCV !== undefined && (
                             <div>
-                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Stroke Len</p>
-                              <p className="font-semibold text-foreground text-xs mt-0.5">{Math.round(s.summary.avgStrokeLength * 100)} cm</p>
+                              <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Rate CV</p>
+                              <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.spmCV.toFixed(1)}%</p>
                             </div>
                           )}
                         </div>
