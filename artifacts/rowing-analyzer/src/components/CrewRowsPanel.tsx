@@ -309,7 +309,7 @@ export default function CrewRowsPanel({ myUserId, teamInfo, allTeams, mySessions
                                 ? "bg-primary/10 border-primary/40 text-primary font-semibold"
                                 : "bg-background border-border text-foreground"
                             }`}>
-                            {m.displayName || m.clerkUserId.slice(0, 8)}
+                            {m.displayName || "Unnamed rower"}
                             {m.role === "coach" && <span className="ml-1 text-[10px] opacity-70">coach</span>}
                             {isMe && <span className="ml-1 text-[10px] opacity-70">you</span>}
                           </span>

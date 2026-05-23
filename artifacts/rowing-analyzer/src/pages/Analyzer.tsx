@@ -31,7 +31,7 @@ import {
 } from "@/lib/boatConfigStorage";
 import {
   getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
-  setVisibility as apiSetVisibility, getMyTeam, getAllMyTeams, getTeamSessions,
+  setVisibility as apiSetVisibility, getMyTeam, getAllMyTeams, getTeamSessions, updateMe,
   type ApiUser, type ApiTeamInfo, type ApiTeamSummary, type ApiSession,
 } from "@/lib/api";
 
@@ -547,7 +547,7 @@ export default function Analyzer() {
   const { theme, setTheme }                   = useTheme();
 
   // ── Account state ─────────────────────────────────────────────────────────
-  const { isSignedIn }                        = useUser();
+  const { isSignedIn, user: clerkUser }       = useUser();
   const queryClient                           = useQueryClient();
   const [accountUser, setAccountUser]         = useState<ApiUser | null>(null);
   const [savedIds, setSavedIds]               = useState<Set<string>>(new Set());
@@ -1206,7 +1206,20 @@ export default function Analyzer() {
   const syncAccount = useCallback(async () => {
     if (!isSignedIn) return;
     try {
-      const [me, saved, team, teams] = await Promise.all([getMe(), listSessions(), getMyTeam(), getAllMyTeams()]);
+      const [meRaw, saved, team, teams] = await Promise.all([getMe(), listSessions(), getMyTeam(), getAllMyTeams()]);
+      let me = meRaw;
+      // First-time users come back with an empty displayName, which makes them appear as their
+      // Clerk user id (e.g. "user_3E5…") in team rosters. Auto-seed it from Clerk profile data.
+      if (!me.displayName && clerkUser) {
+        const seed =
+          [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(" ").trim() ||
+          clerkUser.username ||
+          clerkUser.emailAddresses?.[0]?.emailAddress?.split("@")[0] ||
+          "";
+        if (seed) {
+          try { me = await updateMe({ displayName: seed }); } catch { /* non-critical */ }
+        }
+      }
       setAccountUser(me);
       setSavedIds(new Set(saved.map(s => s.id)));
       setSessionVisibility(new Map(saved.map(s => [s.id, s.visibility as "private" | "team"])));
