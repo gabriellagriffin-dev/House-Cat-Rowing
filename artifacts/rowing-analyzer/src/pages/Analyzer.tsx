@@ -550,19 +550,129 @@ interface SessionRecord {
   };
 }
 
-// Quick summary for overview cards (lightweight stroke count, no full analysis)
-function quickSummary(data: DataPoint[]): SessionRecord["summary"] {
-  if (data.length < 10) return { duration: 0, strokeCount: 0, avgRate: 0 };
-  const totalDuration = data[data.length - 1].time;
-  const mags = data.map(d => d.s1mag);
+// Detect the active rowing window inside a raw recording. Trims phone
+// pickup/putdown noise from each end by finding the first/last 3-second run
+// where the moving sensor's 1-second RMS deviation sits in a "rowing-like"
+// band (excludes both silence AND large transient spikes). Capped at 60 s
+// from either end; never trims more than half the recording.
+function detectActiveWindow(data: DataPoint[]): { t0: number; t1: number } {
+  const last = data.length - 1;
+  const total = last >= 0 ? data[last].time : 0;
+  if (data.length < 50 || total < 20) return { t0: 0, t1: total };
+  // Average sample interval (n-1 intervals across n samples).
+  const dt = total / Math.max(1, data.length - 1);
+  const half = Math.max(2, Math.round(0.5 / dt)); // half-window = 0.5 s → 1 s total
+  // Use the moving sensor (s2 = oar / erg handle) as the activity signal —
+  // it has the largest swing during real strokes. Fall back to s1 if s2 is
+  // flat (e.g. NK-only sessions).
+  const useS2 = data.some(d => d.s2mag > 0.05);
+  const sig = data.map(d => useS2 ? d.s2mag : d.s1mag);
+  // Prefix sums → exact centered sliding-window mean & variance, no double-count.
+  const prefix = new Float64Array(sig.length + 1);
+  const prefixSq = new Float64Array(sig.length + 1);
+  for (let i = 0; i < sig.length; i++) {
+    prefix[i + 1] = prefix[i] + sig[i];
+    prefixSq[i + 1] = prefixSq[i] + sig[i] * sig[i];
+  }
+  const rms: number[] = new Array(data.length).fill(0);
+  for (let i = 0; i < data.length; i++) {
+    const s = Math.max(0, i - half);
+    const e = Math.min(data.length, i + half + 1);
+    const n = e - s;
+    if (n < 2) continue;
+    const mean = (prefix[e] - prefix[s]) / n;
+    const variance = Math.max(0, (prefixSq[e] - prefixSq[s]) / n - mean * mean);
+    rms[i] = Math.sqrt(variance);
+  }
+  const sorted = [...rms].sort((a, b) => a - b);
+  const p70 = sorted[Math.floor(sorted.length * 0.7)] || 0;
+  if (p70 <= 0) return { t0: 0, t1: total };
+  const lo = p70 * 0.3;   // excludes near-silent samples (rest at start/end)
+  const hi = p70 * 4.0;   // excludes huge transient pickup spikes
+  // Require ≥3 s of sustained "rowing-like" RMS to anchor start/end.
+  const minRun = Math.max(15, Math.round(3 / dt));
+  let firstActive = -1, run = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (rms[i] >= lo && rms[i] <= hi) { run++; if (run >= minRun) { firstActive = i - run + 1; break; } }
+    else run = 0;
+  }
+  let lastActive = -1; run = 0;
+  for (let i = data.length - 1; i >= 0; i--) {
+    if (rms[i] >= lo && rms[i] <= hi) { run++; if (run >= minRun) { lastActive = i + run - 1; break; } }
+    else run = 0;
+  }
+  if (firstActive === -1 || lastActive === -1 || lastActive <= firstActive) return { t0: 0, t1: total };
+  const detStart = data[firstActive].time;
+  const detEnd = data[lastActive].time;
+  // Cap auto-trim to 60 s on either end; pad 0.5 s outward so we never clip the first/last stroke.
+  const t0 = Math.max(0, Math.min(detStart, 60) - 0.5);
+  const t1 = Math.min(total, total - Math.min(total - detEnd, 60) + 0.5);
+  // Safety: never auto-trim more than half the recording.
+  if (t1 - t0 < total * 0.5) return { t0: 0, t1: total };
+  return { t0, t1 };
+}
+
+// Resolve device-truth strokeCount / avgSpm from NK SpeedCoach inside [t0, t1].
+// NK rows may be per-stroke (one row per stroke) or per-second (telemetry).
+// Per-stroke detection: totalStrokes ≈ points.length (within ±2).
+function nkOverrideStats(nk: NkMeta, t0: number, t1: number): { strokeCount: number; avgSpm: number } | null {
+  if (!nk.points.length) return null;
+  const inWin = nk.points.filter(p => p.time >= t0 && p.time <= t1);
+  if (inWin.length === 0) return null;
+  const isPerStroke = nk.totalStrokes !== null && Math.abs(nk.totalStrokes - nk.points.length) <= 2;
+  const validSpm = inWin.map(p => p.spm).filter((v): v is number => v !== null && v > 0);
+  if (validSpm.length === 0) return null;
+  const avgSpm = validSpm.reduce((a, b) => a + b, 0) / validSpm.length;
+  const duration = Math.max(0, t1 - t0);
+  const strokeCount = isPerStroke ? inWin.length : Math.round((avgSpm / 60) * duration);
+  return { strokeCount, avgSpm };
+}
+
+// Quick summary for overview cards (lightweight stroke count, no full analysis).
+// Prefers device-truth (NK SpeedCoach totals, then FIT cadence) when available.
+function quickSummary(data: DataPoint[], nkMeta?: NkMeta, fitMeta?: FitMeta): SessionRecord["summary"] {
+  if (data.length < 10 && !nkMeta && !fitMeta) return { duration: 0, strokeCount: 0, avgRate: 0 };
+  // Auto-trim phone pickup/putdown noise before measuring.
+  const win = data.length >= 10 ? detectActiveWindow(data) : { t0: 0, t1: 0 };
+  const trimmed = data.length >= 10 ? data.filter(d => d.time >= win.t0 && d.time <= win.t1) : [];
+  const totalDuration = trimmed.length > 0 ? trimmed[trimmed.length - 1].time - trimmed[0].time : 0;
+
+  // Prefer NK device-truth (per-stroke or summary totals).
+  if (nkMeta) {
+    const nkDur = nkMeta.totalElapsedS && nkMeta.totalElapsedS > 0 ? nkMeta.totalElapsedS : totalDuration;
+    const nkSpm = nkMeta.avgSpm && nkMeta.avgSpm > 0 ? nkMeta.avgSpm : 0;
+    const nkStrokes = nkMeta.totalStrokes && nkMeta.totalStrokes > 0
+      ? nkMeta.totalStrokes
+      : Math.round((nkSpm / 60) * nkDur);
+    if (nkStrokes > 0 && nkSpm > 0) {
+      return { duration: nkDur, strokeCount: nkStrokes, avgRate: nkSpm };
+    }
+  }
+  // FIT cadence fallback when no accelerometer data is present.
+  if (fitMeta && trimmed.length < 10) {
+    const dur = fitMeta.totalElapsedTime && fitMeta.totalElapsedTime > 0 ? fitMeta.totalElapsedTime : 0;
+    const spm = fitMeta.avgCadence && fitMeta.avgCadence > 0 ? fitMeta.avgCadence : 0;
+    if (dur > 0 && spm > 0) {
+      return { duration: dur, strokeCount: Math.round((spm / 60) * dur), avgRate: spm };
+    }
+  }
+  if (trimmed.length < 10) return { duration: 0, strokeCount: 0, avgRate: 0 };
+
+  const mags = trimmed.map(d => d.s1mag);
   const mean = mags.reduce((a, v) => a + v, 0) / mags.length;
   const std  = Math.sqrt(mags.reduce((a, v) => a + (v - mean) ** 2, 0) / mags.length);
   const thr  = mean + 1.2 * std;
   let strokes = 0, lastT = -999;
-  for (let i = 1; i < data.length - 1; i++) {
-    if (data[i].s1mag > thr && data[i].s1mag > data[i-1].s1mag && data[i].s1mag > data[i+1].s1mag && data[i].time - lastT > 1.5) {
-      strokes++; lastT = data[i].time;
+  for (let i = 1; i < trimmed.length - 1; i++) {
+    if (trimmed[i].s1mag > thr && trimmed[i].s1mag > trimmed[i-1].s1mag && trimmed[i].s1mag > trimmed[i+1].s1mag && trimmed[i].time - lastT > 1.5) {
+      strokes++; lastT = trimmed[i].time;
     }
+  }
+  // Blend FIT cadence in when both are available — average resists peak-detector under/over-counting.
+  if (fitMeta?.avgCadence && fitMeta.avgCadence > 0 && totalDuration > 0) {
+    const accelSpm = strokes / (totalDuration / 60);
+    const blendedSpm = (accelSpm + fitMeta.avgCadence) / 2;
+    return { duration: totalDuration, strokeCount: Math.round((blendedSpm / 60) * totalDuration), avgRate: blendedSpm };
   }
   return { duration: totalDuration, strokeCount: strokes, avgRate: totalDuration > 0 ? strokes / (totalDuration / 60) : 0 };
 }
@@ -822,7 +932,7 @@ export default function Analyzer() {
       boatConfig: { ...boatConfig },
       fitMeta,
       nkMeta,
-      summary: quickSummary(primaryData),
+      summary: quickSummary(primaryData, nkMeta, fitMeta),
     };
     setSessions(prev => [...prev, newSession]);
     setActiveSessionId(newSession.id);
@@ -856,7 +966,7 @@ export default function Analyzer() {
           deviceLabels: result.deviceLabels,
           boatConfig: { ...boatConfig },
           fitMeta: result.meta,
-          summary: quickSummary(result.data),
+          summary: quickSummary(result.data, undefined, result.meta),
         };
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
@@ -888,7 +998,7 @@ export default function Analyzer() {
           deviceLabels: ["NK GPS", "NK Stroke"],
           boatConfig: { ...boatConfig },
           nkMeta: r.meta,
-          summary: quickSummary(data),
+          summary: quickSummary(data, r.meta),
         };
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
@@ -948,32 +1058,58 @@ export default function Analyzer() {
     return isNaN(sec) ? null : sec;
   };
 
-  // Apply the global analysis window to the raw waveform before any stats are computed.
-  // Time is re-based so the window starts at t=0 (keeps duration/sample-rate math correct).
-  const data = useMemo(() => {
-    if (!rawData || rawData.length === 0) return rawData;
+  // Resolve the effective analysis window AND apply it in one pass. Manual
+  // analysisStart/End always wins; otherwise we auto-trim phone pickup/putdown
+  // noise from each end. Time is re-based so the window starts at t=0.
+  //
+  // `appliedT0` / `appliedT1` always reflect what was *actually* applied (in
+  // raw-timeline coords), so downstream code that needs to map back to
+  // absolute time (e.g. NK override) never sees a stale trim that was
+  // rejected by the <10-sample safety check.
+  const trimResult = useMemo<{
+    data: DataPoint[]; appliedT0: number; appliedT1: number; auto: boolean;
+  }>(() => {
+    if (!rawData || rawData.length === 0) {
+      return { data: rawData ?? [], appliedT0: 0, appliedT1: 0, auto: false };
+    }
+    const total = rawData[rawData.length - 1].time;
     const startSec = parseTimeStr(analysisStart);
     const endSec   = parseTimeStr(analysisEnd);
-    if (startSec === null && endSec === null) return rawData;
-    const total = rawData[rawData.length - 1].time;
-    const s = Math.max(0, startSec ?? 0);
-    const e = Math.min(total, endSec ?? total);
-    if (e <= s) return rawData;
-    const sliced = rawData.filter(d => d.time >= s && d.time <= e);
-    if (sliced.length < 10) return rawData;
-    return sliced.map(d => ({ ...d, time: d.time - s }));
+    const manual = startSec !== null || endSec !== null;
+    let t0: number, t1: number;
+    if (manual) {
+      t0 = Math.max(0, startSec ?? 0);
+      t1 = Math.min(total, endSec ?? total);
+    } else {
+      const det = detectActiveWindow(rawData);
+      t0 = det.t0; t1 = det.t1;
+    }
+    // No-op fast paths.
+    if (t1 <= t0 || (t0 <= 0 && t1 >= total)) {
+      return { data: rawData, appliedT0: 0, appliedT1: total, auto: !manual };
+    }
+    const sliced = rawData.filter(d => d.time >= t0 && d.time <= t1);
+    if (sliced.length < 10) {
+      // Trim was rejected — report the un-trimmed bounds so consumers stay in sync.
+      return { data: rawData, appliedT0: 0, appliedT1: total, auto: !manual };
+    }
+    return {
+      data: sliced.map(d => ({ ...d, time: d.time - t0 })),
+      appliedT0: t0, appliedT1: t1, auto: !manual,
+    };
   }, [rawData, analysisStart, analysisEnd]);
 
+  const data = trimResult.data;
+
   // Wall-clock anchor for charts: prefer the session's recorded start time, fall back to upload time.
-  // When an analysis window is set we shift the anchor forward so chart x-axis values stay accurate.
+  // Shifted by the effective applied trim offset so chart x-axis values stay accurate.
   const sessionStartMs = useMemo(() => {
     const createdAt = activeSession?.createdAt;
     if (!createdAt) return null;
     const parsed = Date.parse(createdAt);
     if (isNaN(parsed)) return null;
-    const offset = parseTimeStr(analysisStart) ?? 0;
-    return parsed + offset * 1000;
-  }, [activeSession?.createdAt, analysisStart]);
+    return parsed + trimResult.appliedT0 * 1000;
+  }, [activeSession?.createdAt, trimResult.appliedT0]);
 
   const formatClockTime = (t: number): string => {
     if (sessionStartMs === null) return formatTime(t);
@@ -1105,7 +1241,27 @@ export default function Analyzer() {
       }
     }
 
-    const avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
+    let avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
+    let strokeCountOverride = strokes.length;
+    // Device-truth override: when NK SpeedCoach data is attached, prefer its
+    // per-stroke totals / avg SPM over accelerometer peak detection. The NK
+    // unit measures stroke count + cadence directly off the rower's catch, so
+    // it's the ground truth when present.
+    if (activeSession?.nkMeta) {
+      // Map back to NK's absolute timeline using the *applied* trim bounds —
+      // never the requested ones, which can differ if the safety check
+      // rejected an over-aggressive trim.
+      const ov = nkOverrideStats(activeSession.nkMeta, trimResult.appliedT0, trimResult.appliedT1);
+      if (ov) { avgStrokeRate = ov.avgSpm; strokeCountOverride = ov.strokeCount; }
+    } else if (activeSession?.fitMeta?.avgCadence && activeSession.fitMeta.avgCadence > 0) {
+      // FIT cadence as a softer prior — blend with accel estimate to reduce
+      // under/over-count from missed/extra peaks.
+      const fitSpm = activeSession.fitMeta.avgCadence;
+      const blended = (avgStrokeRate + fitSpm) / 2;
+      const dur = data[data.length - 1]?.time ?? 0;
+      avgStrokeRate = blended;
+      strokeCountOverride = dur > 0 ? Math.round((blended / 60) * dur) : strokes.length;
+    }
 
     // ── Catch / Finish angle estimation (gravity-projection method) ──────────
     // Accelerometer-only oar-angle estimation. The key physical insight: at low
@@ -1595,7 +1751,7 @@ export default function Analyzer() {
 
     return {
       duration: totalDuration, points: data.length, sampleRate,
-      strokeCount: strokes.length, avgStrokeRate,
+      strokeCount: strokeCountOverride, avgStrokeRate,
       symmetryScore: correlation * 100,
       peakAcceleration: Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag))),
       strokes, spmData, bucketSpm,
