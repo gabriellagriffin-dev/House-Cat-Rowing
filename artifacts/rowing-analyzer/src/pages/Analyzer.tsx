@@ -22,6 +22,7 @@ import { useUser } from "@clerk/react";
 import { useQueryClient } from "@tanstack/react-query";
 import UserMenu from "@/components/UserMenu";
 import TeamPanel from "@/components/TeamPanel";
+import CrewRowsPanel from "@/components/CrewRowsPanel";
 import {
   getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
   setVisibility as apiSetVisibility, getMyTeam, getTeamSessions,
@@ -514,7 +515,7 @@ export default function Analyzer() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team">("upload");
+  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team" | "crew">("upload");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
@@ -2689,6 +2690,7 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
+      { id: "crew"     as const, label: "Crew Rows" },
     ];
 
     return (
@@ -2751,6 +2753,31 @@ export default function Analyzer() {
                   <Users className="h-10 w-10 text-muted-foreground/40" />
                   <p className="font-semibold">Sign in to use teams</p>
                   <p className="text-sm text-muted-foreground">Create or join a team to share sessions with your coach.</p>
+                </div>
+          )}
+          {activeTab === "crew" && (
+            isSignedIn && accountUser
+              ? <CrewRowsPanel
+                  myUserId={accountUser.clerkUserId}
+                  teamInfo={teamInfo}
+                  mySessions={pastSessions.map(s => ({
+                    id: s.id,
+                    userId: accountUser.clerkUserId,
+                    teamId: teamInfo?.team.id ?? null,
+                    fileName: s.fileName,
+                    description: s.description ?? "",
+                    boatConfig: s.boatConfig,
+                    summary: s.summary as unknown as ApiSession["summary"],
+                    visibility: sessionVisibility.get(s.id) ?? "private",
+                    dataPoints: s.data.length,
+                    createdAt: s.createdAt ?? new Date().toISOString(),
+                  }))}
+                  formatDuration={formatDuration}
+                />
+              : <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+                  <Users className="h-10 w-10 text-muted-foreground/40" />
+                  <p className="font-semibold">Sign in to use crew rows</p>
+                  <p className="text-sm text-muted-foreground">Link sessions with your crew-mates to compare timing and crew sync.</p>
                 </div>
           )}
         </main>

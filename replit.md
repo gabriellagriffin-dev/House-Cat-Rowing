@@ -27,9 +27,10 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - `artifacts/rowing-analyzer/src/components/UserMenu.tsx` — user profile dropdown
 - `artifacts/rowing-analyzer/src/components/TeamPanel.tsx` — team create/join/view UI
 - `artifacts/rowing-analyzer/src/lib/api.ts` — typed API client helpers
-- `artifacts/api-server/src/routes/` — Express routes (users, teams, sessions, health)
+- `artifacts/rowing-analyzer/src/components/CrewRowsPanel.tsx` — crew row create/invite + comparison view (KPIs, overlay charts, sync score)
+- `artifacts/api-server/src/routes/` — Express routes (users, teams, sessions, crew-rows, health)
 - `artifacts/api-server/src/middlewares/` — Clerk auth middleware + requireAuth
-- `lib/db/src/schema/` — Drizzle tables: users, teams, sessions
+- `lib/db/src/schema/` — Drizzle tables: users, teams, sessions, crewRows + crewRowMembers
 
 ## Architecture decisions
 
@@ -46,6 +47,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
 - **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
+- **Crew Rows tab**: organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Crew-mates must be on the same team.
 - User menu: display name + role (Rower / Coach) editable inline
 
 ## User preferences

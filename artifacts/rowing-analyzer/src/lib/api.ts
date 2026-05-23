@@ -68,6 +68,50 @@ export const leaveTeam = (): Promise<void> =>
 export const getMyTeam = (): Promise<ApiTeamInfo | null> => apiFetch("/teams/mine");
 export const getTeamSessions = (): Promise<ApiSession[]> => apiFetch("/teams/sessions");
 
+// Crew rows
+export interface ApiCrewRow {
+  id: string;
+  name: string;
+  rowDate: string;
+  boatClass: string;
+  notes: string;
+  createdBy: string;
+  teamId: string | null;
+  createdAt: string;
+}
+export interface ApiCrewRowMember {
+  id: string;
+  crewRowId: string;
+  userId: string;
+  seat: number;
+  side: string;
+  sessionId: string | null;
+  status: "invited" | "joined" | "declined";
+  invitedAt: string;
+  joinedAt: string | null;
+}
+export interface ApiCrewRowDetail {
+  crew: ApiCrewRow;
+  members: ApiCrewRowMember[];
+  users: ApiUser[];
+  sessions: ApiSession[];
+}
+export const listCrewRows = (): Promise<ApiCrewRow[]> => apiFetch("/crew-rows");
+export const getCrewRow = (id: string): Promise<ApiCrewRowDetail> => apiFetch(`/crew-rows/${id}`);
+export const createCrewRow = (b: { name: string; rowDate?: string; boatClass?: string; notes?: string;
+  invites?: { userId: string; seat: number; side: string }[]; }): Promise<ApiCrewRow> =>
+  apiFetch("/crew-rows", { method: "POST", body: JSON.stringify(b) });
+export const inviteCrewMember = (id: string, b: { userId: string; seat: number; side: string }): Promise<ApiCrewRowMember> =>
+  apiFetch(`/crew-rows/${id}/invite`, { method: "POST", body: JSON.stringify(b) });
+export const respondToCrewInvite = (id: string, b: { accept: boolean; sessionId?: string; seat?: number; side?: string }): Promise<ApiCrewRowMember> =>
+  apiFetch(`/crew-rows/${id}/respond`, { method: "POST", body: JSON.stringify(b) });
+export const linkSessionToCrewRow = (id: string, sessionId: string | null): Promise<ApiCrewRowMember> =>
+  apiFetch(`/crew-rows/${id}/link-session`, { method: "POST", body: JSON.stringify({ sessionId }) });
+export const deleteCrewRow = (id: string): Promise<void> =>
+  apiFetch(`/crew-rows/${id}`, { method: "DELETE" });
+export const removeCrewMember = (id: string, memberUserId: string): Promise<void> =>
+  apiFetch(`/crew-rows/${id}/members/${memberUserId}`, { method: "DELETE" });
+
 // Sessions
 export const listSessions = (): Promise<ApiSession[]> => apiFetch("/sessions");
 export const saveSession = (s: {
