@@ -59,6 +59,18 @@ interface Stroke {
   finishAngle: number;  // estimated oar angle at blade exit (°)
   arcDeg: number;       // total arc swept = |finish - catch| (°)
   strokeLength: number; // handle travel during drive (metres) = arc_rad × inboard
+  // Sample indices of the catch/finish for this stroke, used downstream to
+  // sample the oar's vertical-axis reading for height/feather metrics.
+  // -1 when the angle pass couldn't locate them.
+  catchIndex: number;
+  finishIndex: number;
+  // Oar-height fluctuation metrics — accelerometer-only proxies derived from
+  // the vertical-axis gravity projection on the oar sensor. All in degrees of
+  // handle pitch from a level baseline; positive = handle dropped (blade up).
+  catchHeightDeg: number;   // handle pitch at catch (higher = bigger sky-drop)
+  finishHeightDeg: number;  // handle pitch at finish
+  tapDownDeg: number;       // additional pitch drop in ~0.35 s after finish
+  featherDeg: number;       // 0 = blade held square through recovery, 90 = full feather
 }
 
 interface RestSegment { start: number; end: number; }
@@ -869,6 +881,8 @@ export default function Analyzer() {
           time: d.time, duration: dur, peakForce: d.s1magAvg,
           symmetry: sym, instantSpm: instSpm,
           catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0,
+          catchIndex: -1, finishIndex: -1,
+          catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, featherDeg: 0,
         });
         lastT = d.time;
       }
@@ -984,7 +998,102 @@ export default function Analyzer() {
         strokes[si].catchAngle  = Math.round((isBowRigger ? -rawFinish : rawCatch ) * 10) / 10;
         strokes[si].finishAngle = Math.round((isBowRigger ? -rawCatch  : rawFinish) * 10) / 10;
         strokes[si].arcDeg      = Math.round(Math.abs(rawFinish - rawCatch) * 10) / 10;
+        // Remember exact catch/finish sample indices so the next pass can read
+        // the vertical-axis gravity component at those instants.
+        strokes[si].catchIndex  = catchIdx;
+        strokes[si].finishIndex = finishIdx;
       }
+
+      // ── Oar-height fluctuation + feather/square detection ─────────────────
+      // All proxies derived from the OAR sensor's vertical (gravity-aligned)
+      // axis, low-pass filtered to suppress per-stroke dynamic accel spikes.
+      //
+      // Physics intuition (accelerometer-only, no gyro on the oar):
+      //  • As the handle PITCHES (catch high → drive level → finish high →
+      //    tap-down), the sensor tips and the gravity projection on its
+      //    vertical axis shrinks. We invert acos(v/baseline) to recover pitch.
+      //  • As the blade FEATHERS (rotates 90° around the shaft on recovery),
+      //    the same axis rotates out of true vertical, so its reading drops
+      //    further. Comparing drive-midpoint vs recovery-midpoint isolates
+      //    the feather rotation from the pitch swing.
+      // Gate the whole pass on whether the oar sensor is actually live.
+      // A missing / disconnected oar sensor leaves zero-filled rows (see the
+      // interleaved parse path), which would otherwise feed acos(0/g)=90°
+      // into every stroke and produce confident-looking nonsense. Require
+      // meaningful magnitude variation before computing height/feather.
+      const s2magVals = data.map(d => d.s2mag);
+      const s2magStd  = stdOf(s2magVals, meanOf(s2magVals));
+      const oarHeightValid = s2magStd > 0.5;
+      const lpV = oarHeightValid ? lp(data.map(d => d[verticalKey])) : [];
+
+      if (oarHeightValid) {
+        // Baseline = strongest absolute g seen on the vertical axis (90th
+        // percentile of |lpV|). Percentile (not max) keeps a single dynamic
+        // spike from inflating the reference. Floor at 1.0 m/s² so a
+        // pathologically flat signal doesn't yield ratio explosions.
+        const sortedAbsV = [...lpV].map(Math.abs).sort((a, b) => a - b);
+        const rawBase = sortedAbsV[Math.floor(sortedAbsV.length * 0.9)] ?? 0;
+        const baselineV = rawBase >= 1.0 ? rawBase : ANGLE_G;
+        // Pitch in degrees from level. Uses |v| so the metric is invariant
+        // to whether the sensor was mounted right-side-up or inverted (both
+        // give the same gravity magnitude on the vertical axis).
+        const pitchDegFrom = (v: number): number => {
+          const ratio = Math.max(0, Math.min(1, Math.abs(v) / baselineV));
+          const deg = Math.acos(ratio) * (180 / Math.PI);
+          return Math.min(90, deg);
+        };
+
+        for (let si = 0; si < strokes.length; si++) {
+          const cIdx = strokes[si].catchIndex;
+          const fIdx = strokes[si].finishIndex;
+          if (cIdx < 0 || fIdx < 0) continue;
+
+          // Catch / finish handle pitch.
+          const catchPitch  = pitchDegFrom(lpV[cIdx]);
+          const finishPitch = pitchDegFrom(lpV[fIdx]);
+          strokes[si].catchHeightDeg  = Math.round(catchPitch * 10) / 10;
+          strokes[si].finishHeightDeg = Math.round(finishPitch * 10) / 10;
+
+          // Tap-down: max additional pitch (i.e., largest extra tilt away
+          // from level) in the 0.35 s after the finish. Iterate in pitch
+          // space — searching the raw min of lpV is sign-dependent and
+          // breaks when the sensor is mounted inverted.
+          const tapWinEnd = Math.min(data.length - 1, fIdx + Math.max(2, Math.round(sampleRate * 0.35)));
+          let tapMaxPitch = finishPitch;
+          for (let i = fIdx; i <= tapWinEnd; i++) {
+            const p = pitchDegFrom(lpV[i]);
+            if (p > tapMaxPitch) tapMaxPitch = p;
+          }
+          strokes[si].tapDownDeg = Math.max(0, Math.round((tapMaxPitch - finishPitch) * 10) / 10);
+
+          // Feather detection: |vertical-g| at drive midpoint (blade should be
+          // SQUARED) vs recovery midpoint (FEATHERED). Ratio = cos(feather).
+          // Use a sentinel of -1 to distinguish "skipped" from a real 0°
+          // reading, so the session average doesn't pool legitimate squared
+          // strokes with skipped ones.
+          strokes[si].featherDeg = -1;
+          const driveMidIdx = Math.floor((cIdx + fIdx) / 2);
+          const nextCatchIdx = (si < strokes.length - 1 && strokes[si + 1].catchIndex >= 0)
+            ? strokes[si + 1].catchIndex
+            : Math.min(data.length - 1, fIdx + Math.max(2, Math.round(sampleRate * 1.0)));
+          if (nextCatchIdx <= fIdx) continue;
+          const recMidIdx = Math.floor((fIdx + nextCatchIdx) / 2);
+          const vDrive = Math.abs(lpV[driveMidIdx]);
+          const vRec   = Math.abs(lpV[recMidIdx]);
+          if (vDrive <= 1.0) continue;
+          const ratio = Math.max(0, Math.min(1, vRec / vDrive));
+          const featherDeg = Math.acos(ratio) * (180 / Math.PI);
+          strokes[si].featherDeg = Math.round(featherDeg * 10) / 10;
+        }
+      } else {
+        // Mark every stroke's feather as "unmeasured" so the averaging step
+        // can tell skipped from real-zero. catchHeightDeg/finishHeightDeg/
+        // tapDownDeg stay at their init value of 0 but the session-level
+        // validity flag (stats.oarHeightValid) will make the UI show "—".
+        for (const s of strokes) s.featherDeg = -1;
+      }
+      // Stash the validity flag for the stats block to pick up.
+      (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid = oarHeightValid;
     }
 
     // ── Stroke length (handle travel during drive) ──────────────────────────
@@ -1012,6 +1121,32 @@ export default function Analyzer() {
     const arcCVPct = (() => {
       const arcs = validAngleStrokes.map(s => s.arcDeg);
       const m = meanOf(arcs); const s = stdOf(arcs, m);
+      return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
+    })();
+
+    // ── Oar-height / feather averages across strokes that have valid indices ─
+    // oarHeightValid is set on the strokes array by the height/feather pass.
+    // When false (no oar signal), every per-stroke metric is meaningless and
+    // the UI should render "—" instead of fake values.
+    const oarHeightValid = (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid === true;
+    const heightStrokes = oarHeightValid
+      ? strokes.filter(s => s.catchIndex >= 0 && s.finishIndex >= 0)
+      : [];
+    // Feather uses -1 sentinel for "skipped" so we don't average over zeros.
+    const featherStrokes = heightStrokes.filter(s => s.featherDeg >= 0);
+    const avgCatchHeightDeg  = heightStrokes.length > 0
+      ? Math.round(meanOf(heightStrokes.map(s => s.catchHeightDeg))  * 10) / 10 : 0;
+    const avgFinishHeightDeg = heightStrokes.length > 0
+      ? Math.round(meanOf(heightStrokes.map(s => s.finishHeightDeg)) * 10) / 10 : 0;
+    const avgTapDownDeg      = heightStrokes.length > 0
+      ? Math.round(meanOf(heightStrokes.map(s => s.tapDownDeg))      * 10) / 10 : 0;
+    const avgFeatherDeg      = featherStrokes.length > 0
+      ? Math.round(meanOf(featherStrokes.map(s => s.featherDeg))     * 10) / 10 : 0;
+    // Stroke-to-stroke variability of catch height — high CV = inconsistent
+    // handle height at the catch.
+    const heightCVPct = (() => {
+      const vals = heightStrokes.map(s => s.catchHeightDeg);
+      const m = meanOf(vals); const s = stdOf(vals, m);
       return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
     })();
 
@@ -1255,6 +1390,8 @@ export default function Analyzer() {
       phases, deviationGroups,
       drillSegments, totalDrillTime,
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
+      avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
+      oarHeightValid,
       avgPeakForce: forceMean,
       inboardM: INBOARD_M,
     };
@@ -3755,6 +3892,83 @@ export default function Analyzer() {
               </CardContent>
             </Card>
           ))}
+        </div>
+
+        {/* ── Oar Height & Feather Cards ── */}
+        {/* All values are accelerometer-derived proxies (degrees of handle
+            pitch from a level baseline). Without a gyro on the oar we can't
+            report absolute heights, only relative tilt. When the oar sensor
+            wasn't connected/active for the session, stats.oarHeightValid is
+            false and every card shows "—" rather than fabricated readings. */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-sm font-semibold text-foreground">Oar Handle Pitch & Feather</h3>
+            <p className="text-xs text-muted-foreground">Relative tilt in degrees · proxy from oar sensor gravity</p>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            {(() => {
+              const v = stats.oarHeightValid;
+              const fmt = (n: string, suffix: string) => v ? `${n}${suffix}` : "—";
+              return [
+                {
+                  label: "Catch Pitch",
+                  value: fmt(stats.avgCatchHeightDeg.toFixed(1), "°"),
+                  sub: v ? "Handle tilt at blade entry" : "No oar sensor signal",
+                  color: "text-[hsl(var(--chart-1))]",
+                },
+                {
+                  label: "Finish Pitch",
+                  value: fmt(stats.avgFinishHeightDeg.toFixed(1), "°"),
+                  sub: v ? "Handle tilt at blade exit" : "No oar sensor signal",
+                  color: "text-[hsl(var(--chart-2))]",
+                },
+                {
+                  label: "Tap-down",
+                  value: fmt(stats.avgTapDownDeg.toFixed(1), "°"),
+                  sub: !v ? "No oar sensor signal"
+                    : stats.avgTapDownDeg > 4 ? "Crisp extraction"
+                    : stats.avgTapDownDeg > 1.5 ? "Moderate tap"
+                    : "Soft / no tap",
+                  color: !v ? "text-muted-foreground"
+                    : stats.avgTapDownDeg > 4 ? "text-green-600 dark:text-green-400"
+                    : stats.avgTapDownDeg > 1.5 ? "text-primary"
+                    : "text-orange-500",
+                },
+                {
+                  label: "Feather",
+                  value: fmt(stats.avgFeatherDeg.toFixed(0), "°"),
+                  sub: !v ? "No oar sensor signal"
+                    : stats.avgFeatherDeg > 60 ? "Full feather"
+                    : stats.avgFeatherDeg > 30 ? "Partial feather"
+                    : "Squared / drill",
+                  color: !v ? "text-muted-foreground"
+                    : stats.avgFeatherDeg > 60 ? "text-green-600 dark:text-green-400"
+                    : stats.avgFeatherDeg > 30 ? "text-primary"
+                    : "text-orange-500",
+                },
+                {
+                  label: "Pitch Consistency",
+                  value: fmt(stats.heightCVPct.toFixed(1), "% CV"),
+                  sub: !v ? "No oar sensor signal"
+                    : stats.heightCVPct < 10 ? "Very consistent"
+                    : stats.heightCVPct < 20 ? "Moderate"
+                    : "Variable",
+                  color: !v ? "text-muted-foreground"
+                    : stats.heightCVPct < 10 ? "text-green-600 dark:text-green-400"
+                    : stats.heightCVPct < 20 ? "text-orange-500"
+                    : "text-red-500",
+                },
+              ];
+            })().map(({ label, value, sub, color }) => (
+              <Card key={label}>
+                <CardContent className="p-4">
+                  <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
+                  <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{value}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
         </div>
 
         {/* ── Insights Panel ── */}

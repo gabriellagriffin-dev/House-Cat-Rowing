@@ -42,6 +42,7 @@ A rowing performance analysis app (formerly "Rowing Analyzer") where users uploa
 - Raw accelerometer waveform stays in the browser only — only session summaries (duration, stroke count, avg rate, boat config) are persisted to the DB
 - Rest detection uses ONLY the boat sensor (device 1 / stroke coach) as the activity signal; a 70th-percentile reference avoids sessions with long rest dragging the threshold down
 - Device time-sync: in interleaved files, device 2 rows are matched to device 1 by timestamp (binary search, 0.5 s window) instead of by index — handles different sampling rates and dropped samples
+- Oar handle pitch / feather detection is accelerometer-only (no gyro on oar): per stroke we measure handle pitch at catch + finish from the gravity component on the oar's vertical axis, tap-down as max additional pitch in 0.35 s after finish, and feather angle from cos⁻¹(|v|_recovery / |v|_drive). Whole pass is gated by `s2magStd > 0.5` — if the oar sensor wasn't live the cards render `—` instead of fabricated 90° values. Feather uses a `-1` sentinel so skipped strokes don't pollute the session average
 - Clerk auth is cookie-based for the web; no Bearer tokens needed on browser API calls
 - Sessions are upserted by id (check-then-insert/update) because Drizzle's `.onConflictDoUpdate` has a type-inference issue with text primary keys
 
