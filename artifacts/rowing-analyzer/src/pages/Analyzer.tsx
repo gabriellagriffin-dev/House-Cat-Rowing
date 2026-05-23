@@ -1445,24 +1445,35 @@ export default function Analyzer() {
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Symmetry Per Stroke</CardTitle>
-              <CardDescription>Correlation between boat and oar sensors. Higher = better balance.</CardDescription>
+              <CardDescription>
+                Each dot = one stroke. Orange line = trend across the session.
+                Reference lines at 85% (good) and 70% (threshold).
+              </CardDescription>
             </CardHeader>
             <CardContent>
               <div className="h-[240px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={series.symmetry} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
-                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, 100]} unit="%" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, 100]}
+                      label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
                     <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
                       labelFormatter={v => `Time: ${formatTime(Number(v))}`}
-                      formatter={(v: number) => [`${v.toFixed(1)}%`, "Symmetry"]} />
+                      formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]} />
+                    {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />)}
+                    {series.drill.map((seg, i) => <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />)}
                     <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
-                    <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.6} />
-                    <Line dataKey="symmetry" stroke={CHART_COLORS.purple} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
-                    <Line dataKey="trend" stroke={CHART_COLORS.orange} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
+                    <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.5} />
+                    <Scatter dataKey="symmetry" name="symmetry" fill={CHART_COLORS.purple} fillOpacity={0.3} isAnimationActive={false} />
+                    <Line    dataKey="trend"    name="trend"    stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
                   </ComposedChart>
                 </ResponsiveContainer>
+              </div>
+              <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 85% (good)</span>
+                <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 70% (threshold)</span>
               </div>
             </CardContent>
           </Card>
