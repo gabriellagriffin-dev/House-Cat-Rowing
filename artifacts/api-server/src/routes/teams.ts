@@ -193,6 +193,61 @@ router.get("/all", requireAuth, async (req, res) => {
   res.json(out);
 });
 
+/** GET /api/teams/search?q=… — find teams by name (case-insensitive substring). */
+router.get("/search", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const q = String(req.query.q ?? "").trim();
+  if (q.length < 2) {
+    res.json([]);
+    return;
+  }
+  const { ilike } = await import("drizzle-orm");
+  const matches = await db
+    .select({ id: teamsTable.id, name: teamsTable.name })
+    .from(teamsTable)
+    .where(ilike(teamsTable.name, `%${q}%`))
+    .limit(20);
+  if (matches.length === 0) {
+    res.json([]);
+    return;
+  }
+  const teamIds = matches.map(t => t.id);
+  // Member counts + which ones the requester is already on
+  const allMembers = await db
+    .select({ teamId: teamMembersTable.teamId, userId: teamMembersTable.userId })
+    .from(teamMembersTable)
+    .where(inArray(teamMembersTable.teamId, teamIds));
+  const countByTeam = new Map<string, number>();
+  const isMember   = new Set<string>();
+  for (const m of allMembers) {
+    countByTeam.set(m.teamId, (countByTeam.get(m.teamId) ?? 0) + 1);
+    if (m.userId === userId) isMember.add(m.teamId);
+  }
+  res.json(matches.map(t => ({
+    id: t.id,
+    name: t.name,
+    memberCount: countByTeam.get(t.id) ?? 0,
+    alreadyMember: isMember.has(t.id),
+  })));
+});
+
+/** POST /api/teams/:id/join-by-id — join a team you discovered via search (no invite code needed). */
+router.post("/:id/join-by-id", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "rower" }).onConflictDoNothing();
+  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
+  if (!me?.teamId) {
+    await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
+  }
+  res.json({ ok: true, teamId: team.id });
+});
+
 /** PATCH /api/teams/:id/my-role — change my own role on a specific team. */
 router.patch("/:id/my-role", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw, List, UserCircle2, ChevronDown, ChevronRight, Waves } from "lucide-react";
+import { useEffect } from "react";
+import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw, List, UserCircle2, ChevronDown, ChevronRight, Waves, Search, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import TeammateProfileDialog from "@/components/TeammateProfileDialog";
@@ -7,6 +8,8 @@ import {
   ApiTeamInfo, ApiSession, ApiTeamSummary,
   createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
   removeTeamMember, regenerateTeamInviteCode,
+  searchTeams, joinTeamById,
+  type ApiTeamSearchResult,
 } from "@/lib/api";
 
 interface TeamPanelProps {
@@ -29,6 +32,39 @@ export default function TeamPanel({
   const [error, setError] = useState("");
   const [copiedFor, setCopiedFor] = useState<string | null>(null);
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [searchResults, setSearchResults] = useState<ApiTeamSearchResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [joiningId, setJoiningId] = useState<string | null>(null);
+
+  // Debounced team search
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2) { setSearchResults(null); return; }
+    setSearching(true);
+    const t = setTimeout(() => {
+      searchTeams(q)
+        .then(r => setSearchResults(r))
+        .catch(() => setSearchResults([]))
+        .finally(() => setSearching(false));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  async function handleJoinById(teamId: string) {
+    setJoiningId(teamId);
+    setError("");
+    try {
+      await joinTeamById(teamId);
+      onTeamChanged();
+      setSearch("");
+      setSearchResults(null);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not join team");
+    } finally {
+      setJoiningId(null);
+    }
+  }
 
   const activeTeamId = teamInfo?.team.id ?? null;
 
@@ -264,6 +300,53 @@ export default function TeamPanel({
           </CardContent>
         </Card>
       </div>
+
+      {/* Search teams */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm flex items-center gap-1.5"><Search className="h-4 w-4 text-primary" /> Search for a team</CardTitle>
+          <CardDescription className="text-xs">Find any team by name and join it directly — no invite code needed.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+            <input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Type at least 2 characters…"
+              className="w-full text-sm border border-border rounded-lg pl-8 pr-3 py-2 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            />
+            {searching && <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+          </div>
+          {searchResults !== null && (
+            searchResults.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-2 text-center">No teams match "{search.trim()}".</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {searchResults.map(r => (
+                  <li key={r.id} className="flex items-center gap-3 rounded-lg border bg-background px-3 py-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold truncate">{r.name}</p>
+                      <p className="text-[11px] text-muted-foreground">{r.memberCount} member{r.memberCount === 1 ? "" : "s"}</p>
+                    </div>
+                    {r.alreadyMember ? (
+                      <span className="text-[11px] px-2 py-1 rounded-md bg-muted text-muted-foreground font-medium inline-flex items-center gap-1">
+                        <CheckCircle2 className="h-3 w-3" /> Joined
+                      </span>
+                    ) : (
+                      <Button size="sm" variant="outline"
+                        onClick={() => handleJoinById(r.id)}
+                        disabled={joiningId === r.id || busy}>
+                        {joiningId === r.id ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" /> Joining…</> : "Join"}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )
+          )}
+        </CardContent>
+      </Card>
 
       {error && <p className="text-xs text-red-500">{error}</p>}
 

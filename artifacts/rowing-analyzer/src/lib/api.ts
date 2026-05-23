@@ -90,6 +90,17 @@ export interface ApiTeamSummary {
 }
 export const setMyTeamRole = (teamId: string, role: "rower" | "coach"): Promise<{ teamId: string; userId: string; role: string }> =>
   apiFetch(`/teams/${encodeURIComponent(teamId)}/my-role`, { method: "PATCH", body: JSON.stringify({ role }) });
+
+export interface ApiTeamSearchResult {
+  id: string;
+  name: string;
+  memberCount: number;
+  alreadyMember: boolean;
+}
+export const searchTeams = (q: string): Promise<ApiTeamSearchResult[]> =>
+  apiFetch(`/teams/search?q=${encodeURIComponent(q)}`);
+export const joinTeamById = (teamId: string): Promise<{ ok: true; teamId: string }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/join-by-id`, { method: "POST" });
 export const createTeam = (name: string): Promise<ApiTeam> =>
   apiFetch("/teams", { method: "POST", body: JSON.stringify({ name }) });
 export const joinTeam = (inviteCode: string): Promise<ApiTeam> =>
