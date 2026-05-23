@@ -2923,7 +2923,7 @@ export default function Analyzer() {
       { id: "upload"   as const, label: "Upload Row Data" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
-      { id: "team"     as const, label: "Team" },
+      { id: "team"     as const, label: "Teams" },
     ];
 
     return (
