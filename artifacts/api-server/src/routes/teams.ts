@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { eq, and, inArray, asc } from "drizzle-orm";
+import { eq, and, inArray, asc, ilike } from "drizzle-orm";
 import { db, teamsTable, teamMembersTable, teamJoinRequestsTable, usersTable, sessionsTable, type User } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
@@ -44,14 +44,27 @@ async function ensureLegacyMembership(userId: string): Promise<void> {
 /** POST /api/teams — create a team (any user). Adds creator as a member and sets as active. */
 router.post("/", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
-  const { name } = req.body as { name: string };
-  if (!name?.trim()) {
+  const { name } = req.body as { name: unknown };
+  if (typeof name !== "string") {
     res.status(400).json({ error: "Team name required" });
+    return;
+  }
+  const trimmed = name.trim().slice(0, 80);
+  if (!trimmed) {
+    res.status(400).json({ error: "Team name required" });
+    return;
+  }
+  // Case-insensitive uniqueness check — prevents two teams from sharing a name
+  // (modulo capitalisation/whitespace). Doing this in the app layer instead of a
+  // DB unique index avoids a migration over potentially-duplicated existing data.
+  const [existing] = await db.select({ id: teamsTable.id }).from(teamsTable).where(ilike(teamsTable.name, trimmed)).limit(1);
+  if (existing) {
+    res.status(409).json({ error: "A team with that name already exists" });
     return;
   }
   const id = crypto.randomUUID();
   const inviteCode = makeCode();
-  const [team] = await db.insert(teamsTable).values({ id, name: name.trim(), inviteCode, createdBy: userId }).returning();
+  const [team] = await db.insert(teamsTable).values({ id, name: trimmed, inviteCode, createdBy: userId }).returning();
   // Creator becomes the head coach, so their per-team role is "coach".
   await db.insert(teamMembersTable).values({ teamId: id, userId, role: "coach" }).onConflictDoNothing();
   await db.update(usersTable).set({ teamId: id }).where(eq(usersTable.clerkUserId, userId));
@@ -207,7 +220,6 @@ router.get("/search", requireAuth, async (req, res) => {
     res.json([]);
     return;
   }
-  const { ilike } = await import("drizzle-orm");
   const matches = await db
     .select({ id: teamsTable.id, name: teamsTable.name })
     .from(teamsTable)

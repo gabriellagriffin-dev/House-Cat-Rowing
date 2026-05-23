@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { eq, and, ne, ilike } from "drizzle-orm";
 import { clerkClient } from "@clerk/express";
 import { db, usersTable } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
@@ -49,10 +49,31 @@ router.get("/me", requireAuth, async (req, res) => {
 router.put("/me", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
   const { displayName, role, creatorBadgeVisible } = req.body as {
-    displayName?: string; role?: string; creatorBadgeVisible?: boolean;
+    displayName?: unknown; role?: string; creatorBadgeVisible?: boolean;
   };
   const updates: Partial<{ displayName: string; role: string; creatorBadgeVisible: boolean }> = {};
-  if (displayName !== undefined) updates.displayName = displayName;
+  if (displayName !== undefined) {
+    if (typeof displayName !== "string") {
+      res.status(400).json({ error: "displayName must be a string" });
+      return;
+    }
+    const trimmed = displayName.trim().slice(0, 60);
+    // Case-insensitive uniqueness check for display names. Only enforced for
+    // non-empty names so the default "" assigned at signup doesn't collide
+    // across users. Skip self so re-saving your own name (same casing) is a no-op.
+    if (trimmed !== "") {
+      const [clash] = await db
+        .select({ id: usersTable.clerkUserId })
+        .from(usersTable)
+        .where(and(ilike(usersTable.displayName, trimmed), ne(usersTable.clerkUserId, userId)))
+        .limit(1);
+      if (clash) {
+        res.status(409).json({ error: "That display name is already taken" });
+        return;
+      }
+    }
+    updates.displayName = trimmed;
+  }
   if (role === "rower" || role === "coach") updates.role = role;
   if (typeof creatorBadgeVisible === "boolean") {
     // Only allow toggling if the signed-in user actually owns the creator email.

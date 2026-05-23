@@ -40,8 +40,10 @@ export default function UserMenu({ role, displayName, isCreator = false, creator
   const label = displayName || user?.firstName || user?.emailAddresses?.[0]?.emailAddress?.split("@")[0] || "Me";
   const initials = label.slice(0, 2).toUpperCase();
 
+  const [saveError, setSaveError] = useState<string>("");
   async function saveProfile() {
     setSaving(true);
+    setSaveError("");
     try {
       const updated = await updateMe({
         displayName: draftName.trim(),
@@ -50,6 +52,11 @@ export default function UserMenu({ role, displayName, isCreator = false, creator
       });
       onProfileUpdate(updated.displayName, updated.role, updated.creatorBadgeVisible);
       setEditing(false);
+    } catch (e: unknown) {
+      // Surface server-side errors (e.g. duplicate display name) instead of
+      // silently swallowing them — otherwise the dialog just stays open with
+      // no feedback as to why.
+      setSaveError(e instanceof Error ? e.message : "Failed to save profile");
     } finally {
       setSaving(false);
     }
@@ -167,11 +174,14 @@ export default function UserMenu({ role, displayName, isCreator = false, creator
                   </button>
                 </div>
               )}
+              {saveError && (
+                <p className="text-xs text-red-600 dark:text-red-400">{saveError}</p>
+              )}
               <div className="flex gap-2 pt-1">
                 <Button size="sm" className="flex-1 bg-sky-500 hover:bg-sky-600 text-white" onClick={saveProfile} disabled={saving}>
                   {saving ? "Saving…" : <><CheckCircle className="h-3.5 w-3.5 mr-1" /> Save</>}
                 </Button>
-                <Button size="sm" variant="outline" className="flex-1" onClick={() => setEditing(false)}>Cancel</Button>
+                <Button size="sm" variant="outline" className="flex-1" onClick={() => { setEditing(false); setSaveError(""); }}>Cancel</Button>
               </div>
             </div>
           )}
