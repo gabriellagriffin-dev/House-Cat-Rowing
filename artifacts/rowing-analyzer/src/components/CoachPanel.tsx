@@ -135,13 +135,16 @@ function MemberRow({
         onClick={() => setOpen(o => !o)}
         className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-muted/40 rounded-lg">
         {open ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-        <UserCircle2 className="h-5 w-5 text-muted-foreground shrink-0" />
+        {data?.profile.avatarUrl
+          ? <img src={data.profile.avatarUrl} alt="" className="h-8 w-8 rounded-full object-cover border shrink-0" />
+          : <UserCircle2 className="h-8 w-8 text-muted-foreground shrink-0" />}
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold truncate flex items-center gap-1.5">
             {displayName}
             {isHead && <Crown className="h-3 w-3 text-amber-500" />}
             {isMe && <span className="text-[10px] font-normal text-muted-foreground">(you)</span>}
           </p>
+          {data?.profile.tagline && <p className="text-[11px] italic text-muted-foreground truncate">{data.profile.tagline}</p>}
           <p className="text-[11px] text-muted-foreground flex items-center gap-2">
             <span className="capitalize">{isHead ? "Head coach" : perTeamRole}</span>
             <span>·</span>

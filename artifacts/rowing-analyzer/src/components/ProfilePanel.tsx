@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon, Lock, Crown } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon, Lock, Crown, Camera, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   getRowerProfile, updateRowerProfile,
@@ -120,6 +120,8 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
         pronouns:        profile.pronouns,
         discipline:      profile.discipline,
         sex:             profile.sex,
+        avatarUrl:       profile.avatarUrl,
+        tagline:         profile.tagline,
       });
       setProfile(saved);
       setSavedFlash(true);
@@ -176,6 +178,16 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
       {/* ── Identity ────────────────────────────────────────────── */}
       <div className="rounded-xl border bg-card p-4 shadow-sm space-y-3">
         <h3 className="text-sm font-semibold flex items-center gap-2"><UserIcon className="h-4 w-4 text-primary" /> About you</h3>
+
+        <AvatarEditor
+          avatarUrl={profile.avatarUrl}
+          tagline={profile.tagline}
+          displayName={displayName}
+          onAvatarChange={url => upd({ avatarUrl: url })}
+          onTaglineChange={t => upd({ tagline: t })}
+          onError={setError}
+        />
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Display name">
             <input value={displayName} onChange={e => setDisplayName(e.target.value)}
@@ -392,4 +404,107 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
       </div>
     </div>
   );
+}
+
+// ── Avatar + tagline editor ────────────────────────────────────────────────
+function AvatarEditor({
+  avatarUrl, tagline, displayName,
+  onAvatarChange, onTaglineChange, onError,
+}: {
+  avatarUrl: string;
+  tagline: string;
+  displayName: string;
+  onAvatarChange: (url: string) => void;
+  onTaglineChange: (t: string) => void;
+  onError: (msg: string | null) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function handleFile(f: File) {
+    onError(null);
+    if (!f.type.startsWith("image/")) { onError("Please choose an image file."); return; }
+    if (f.size > 10 * 1024 * 1024)    { onError("Image too large — keep it under 10MB."); return; }
+    setBusy(true);
+    try {
+      const dataUrl = await resizeImage(f, 256, 0.85);
+      if (dataUrl.length > 200_000) {
+        // Try harder — drop quality
+        const smaller = await resizeImage(f, 200, 0.7);
+        onAvatarChange(smaller);
+      } else {
+        onAvatarChange(dataUrl);
+      }
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const initials = (displayName || "?").trim().split(/\s+/).map(s => s[0]).join("").slice(0, 2).toUpperCase();
+
+  return (
+    <div className="flex items-start gap-4">
+      <div className="shrink-0 flex flex-col items-center gap-1.5">
+        <div className="relative">
+          {avatarUrl
+            ? <img src={avatarUrl} alt="Profile" className="h-24 w-24 rounded-full object-cover border bg-muted" />
+            : <div className="h-24 w-24 rounded-full border bg-muted flex items-center justify-center text-2xl font-semibold text-muted-foreground">{initials}</div>}
+          {busy && <div className="absolute inset-0 rounded-full bg-black/40 flex items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-white" /></div>}
+        </div>
+        <div className="flex gap-1">
+          <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => fileRef.current?.click()} disabled={busy}>
+            <Camera className="h-3 w-3 mr-1" /> {avatarUrl ? "Change" : "Upload"}
+          </Button>
+          {avatarUrl && (
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => onAvatarChange("")} disabled={busy}>
+              <X className="h-3 w-3" />
+            </Button>
+          )}
+        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); e.target.value = ""; }}
+        />
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide block mb-1">Tagline</label>
+        <input
+          value={tagline}
+          onChange={e => onTaglineChange(e.target.value.slice(0, 80))}
+          maxLength={80}
+          placeholder="e.g. CEO of House Cat Rowing"
+          className="w-full text-sm border rounded-lg px-3 py-1.5 bg-background"
+        />
+        <p className="text-[11px] text-muted-foreground mt-1">Shown under your photo on your profile and to teammates. Up to 80 characters.</p>
+      </div>
+    </div>
+  );
+}
+
+/** Resize an image File to a square `max`-px canvas (cover crop) and return a JPEG data URL. */
+function resizeImage(file: File, max: number, quality: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const sx = (img.naturalWidth  - side) / 2;
+      const sy = (img.naturalHeight - side) / 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = max; canvas.height = max;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { reject(new Error("Canvas not supported")); return; }
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, max, max);
+      resolve(canvas.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Couldn't read image.")); };
+    img.src = url;
+  });
 }

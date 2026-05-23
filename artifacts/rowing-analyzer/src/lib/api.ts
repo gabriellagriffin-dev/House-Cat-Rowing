@@ -175,6 +175,8 @@ export interface ApiRowerProfile {
   pronouns: string;
   discipline: string;          // "sweep" | "scull" | "both" | "coxswain" | "coach"
   sex: string;                 // private — only returned to the owner
+  avatarUrl: string;           // data: URL or "" — public
+  tagline: string;             // short line under the avatar — public
   updatedAt: string;
 }
 export interface ApiPublicProfile {

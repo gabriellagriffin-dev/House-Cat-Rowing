@@ -45,6 +45,8 @@ router.put("/", requireAuth, async (req, res) => {
     pronouns?: string;
     discipline?: string;
     sex?: string;
+    avatarUrl?: string;
+    tagline?: string;
   };
   const updates: Record<string, unknown> = {};
   if (b.sweepExperience && VALID_EXPERIENCE.has(b.sweepExperience)) updates.sweepExperience = b.sweepExperience;
@@ -58,6 +60,28 @@ router.put("/", requireAuth, async (req, res) => {
   if (typeof b.pronouns === "string") updates.pronouns = b.pronouns.slice(0, 40);
   if (b.discipline && VALID_DISCIPLINE.has(b.discipline)) updates.discipline = b.discipline;
   if (typeof b.sex === "string" && VALID_SEX.has(b.sex)) updates.sex = b.sex;
+  if (typeof b.avatarUrl === "string") {
+    const v = b.avatarUrl;
+    if (v === "") {
+      updates.avatarUrl = "";
+    } else {
+      // Allow only base64-encoded raster image data URLs (jpeg/png/webp).
+      // SVG and other active image types are rejected to avoid script-in-image risks.
+      const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+=*)$/.exec(v);
+      if (!m) {
+        res.status(400).json({ error: "Avatar must be a base64-encoded JPEG, PNG, or WebP data URL." });
+        return;
+      }
+      // Estimate decoded byte size from base64 length (~3/4) and cap at ~150KB decoded.
+      const decodedBytes = Math.floor(m[2].length * 3 / 4);
+      if (decodedBytes > 150_000 || v.length > 220_000) {
+        res.status(400).json({ error: "Avatar image is too large — please use a smaller photo." });
+        return;
+      }
+      updates.avatarUrl = v;
+    }
+  }
+  if (typeof b.tagline === "string") updates.tagline = b.tagline.slice(0, 80);
 
   const [existing] = await db.select().from(rowerProfilesTable).where(eq(rowerProfilesTable.userId, userId));
   if (!existing) {
@@ -159,6 +183,7 @@ router.get("/by-user/:userId", requireAuth, async (req, res) => {
       userId: targetId, sweepExperience: "none", scullExperience: "none",
       sidePreference: "either", yearsRowing: null, height: null, weight: null,
       bio: "", age: null, pronouns: "", discipline: "both", sex: "",
+      avatarUrl: "", tagline: "",
       updatedAt: new Date(),
     };
   }

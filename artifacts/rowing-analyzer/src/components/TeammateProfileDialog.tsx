@@ -49,21 +49,29 @@ export default function TeammateProfileDialog({ userId, onClose }: Props) {
 
           {data && (
             <>
-              <div>
-                <p className="text-lg font-bold flex items-center gap-2">
-                  {data.account.displayName || "Unnamed rower"}
-                  {data.account.isCreator && data.account.creatorBadgeVisible && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
-                      <Sparkles className="h-3 w-3" /> Creator of app
-                    </span>
-                  )}
-                </p>
-                {data.profile.pronouns && <p className="text-xs text-muted-foreground">{data.profile.pronouns}</p>}
-                <span className={`mt-1 inline-block text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                  data.account.role === "coach"
-                    ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
-                    : "bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300"
-                }`}>{data.account.role === "coach" ? "Coach" : "Rower"}</span>
+              <div className="flex items-start gap-3">
+                {data.profile.avatarUrl
+                  ? <img src={data.profile.avatarUrl} alt="" className="h-16 w-16 rounded-full object-cover border shrink-0" />
+                  : <div className="h-16 w-16 rounded-full border bg-muted flex items-center justify-center text-lg font-semibold text-muted-foreground shrink-0">
+                      {(data.account.displayName || "?").trim().split(/\s+/).map(s => s[0]).join("").slice(0, 2).toUpperCase()}
+                    </div>}
+                <div className="min-w-0 flex-1">
+                  <p className="text-lg font-bold flex items-center gap-2">
+                    {data.account.displayName || "Unnamed rower"}
+                    {data.account.isCreator && data.account.creatorBadgeVisible && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
+                        <Sparkles className="h-3 w-3" /> Creator of app
+                      </span>
+                    )}
+                  </p>
+                  {data.profile.tagline && <p className="text-xs font-medium text-foreground/80 italic">{data.profile.tagline}</p>}
+                  {data.profile.pronouns && <p className="text-xs text-muted-foreground">{data.profile.pronouns}</p>}
+                  <span className={`mt-1 inline-block text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                    data.account.role === "coach"
+                      ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                      : "bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300"
+                  }`}>{data.account.role === "coach" ? "Coach" : "Rower"}</span>
+                </div>
               </div>
 
               <div className="rounded-lg border bg-muted/30 p-3 space-y-1">

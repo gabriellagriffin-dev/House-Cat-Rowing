@@ -56,6 +56,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
   - *Team Rows* (CrewRowsPanel, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
 - **Live Row tab**: pairs Bluetooth boat/oar/stroke-coach sensors via Web Bluetooth (Chrome/Edge/Opera only; Safari/iOS fallback message), shows live packet count + hex/numeric preview per device slot derived from the active boat config; Start/Stop recording downloads a JSON capture (`live-row-<iso>.json`) and emits a toast — protocol decoding to a full session is a follow-up
 - User menu: display name + role (Rower / Coach) editable inline; rowers also get a **Rower profile** dialog (sweep + sculling experience levels, side preference, years rowing, height/weight, bio, and a list of teams/clubs they've rowed for with start/end years)
+- Profile: avatar photo (uploaded image is client-side cropped to a square and resized to ~256px JPEG, stored as a data URL in `rower_profiles.avatar_url`, capped at ~200KB) plus a short `tagline` (≤80 chars, e.g. "CEO of House Cat Rowing") shown under the photo. Both fields are public and shown on the teammate profile dialog and in the Coach tab member rows.
 
 ## User preferences
 
