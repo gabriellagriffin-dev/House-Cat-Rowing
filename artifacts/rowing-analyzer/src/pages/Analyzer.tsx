@@ -75,6 +75,12 @@ interface Stroke {
   // Drive = catch → finish; recovery = finish → next catch. 0 when indices invalid.
   driveSec: number;
   recoverySec: number;
+  // Boat-as-ground metrics: how well the rower's motion couples to the boat's
+  // surge. Boat sensor is the inertial reference; high sync + low check + low
+  // recovery CV = the rower is "in" the boat instead of fighting its motion.
+  boatSyncR: number;        // Pearson r of s1mag vs s2mag over the stroke cycle (-1..1; NaN = unmeasured)
+  catchImpact: number;      // boat sensor spike at catch minus prior recovery baseline, m/s² (NaN = unmeasured)
+  recoveryCV: number;       // CV of boat sensor magnitude during finish → next catch, % (NaN = unmeasured)
 }
 
 interface RestSegment { start: number; end: number; }
@@ -1256,6 +1262,7 @@ export default function Analyzer() {
           catchIndex: -1, finishIndex: -1,
           catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, featherDeg: 0,
           driveSec: 0, recoverySec: 0,
+          boatSyncR: NaN, catchImpact: NaN, recoveryCV: NaN,
         });
         lastT = d.time;
       }
@@ -1607,6 +1614,104 @@ export default function Analyzer() {
       return Math.round((s / denom) * 1000) / 10;
     })();
 
+    // ── Boat-as-ground: rower-boat sync, catch impact, recovery smoothness ──
+    // The boat accelerometer is our inertial reference frame — it moves with
+    // the water (and is disturbed by it). A "good" rower moves WITH the boat:
+    //   • Handle force (s2mag) and boat surge (s1mag) rise and fall together
+    //     → high Pearson r over the stroke cycle = "in sync".
+    //   • The catch produces a small spike in boat sensor magnitude — quieter
+    //     spikes (low catchImpact) mean the rower isn't checking the boat by
+    //     slamming into the catch.
+    //   • During the recovery the boat should glide smoothly — low CV of
+    //     s1mag during finish → next catch = the rower isn't bouncing or
+    //     rushing the slide and disturbing the boat run.
+    //
+    // All three metrics use s1mag as the reference and need only catch/finish
+    // indices, so they degrade gracefully when the oar sensor is absent
+    // (sync goes to 0 then; impact and recoveryCV still work).
+    for (let si = 0; si < strokes.length; si++) {
+      const st = strokes[si];
+      if (st.catchIndex < 0 || st.finishIndex < 0) continue;
+      const nextC = (si < strokes.length - 1 && strokes[si + 1].catchIndex >= 0)
+        ? strokes[si + 1].catchIndex
+        : Math.min(data.length - 1, st.finishIndex + Math.round(sampleRate));
+
+      // 1) Boat-rower sync over the full stroke cycle.
+      if (nextC > st.catchIndex + 4) {
+        let s1Sum = 0, s2Sum = 0, n = 0;
+        for (let k = st.catchIndex; k <= nextC; k++) { s1Sum += data[k].s1mag; s2Sum += data[k].s2mag; n++; }
+        if (n >= 5) {
+          const m1 = s1Sum / n, m2 = s2Sum / n;
+          let num = 0, d1 = 0, d2 = 0;
+          for (let k = st.catchIndex; k <= nextC; k++) {
+            const a = data[k].s1mag - m1, b = data[k].s2mag - m2;
+            num += a * b; d1 += a * a; d2 += b * b;
+          }
+          const denom = Math.sqrt(d1 * d2);
+          if (denom > 1e-6) {
+            // Clamp to [-1, 1] — floating-point arithmetic can let a perfect
+            // correlation drift to e.g. 1.0000000002.
+            const r = Math.max(-1, Math.min(1, num / denom));
+            st.boatSyncR = Math.round(r * 1000) / 1000;
+          }
+        }
+      }
+
+      // 2) Catch impact: peak s1mag in ±0.2 s around the catch minus the
+      // MEDIAN s1mag over the previous recovery window. Median (not a single
+      // midpoint sample) so jitter or a stray spike in the recovery doesn't
+      // shift the baseline and bias every catch-impact reading.
+      const halfWin = Math.max(2, Math.round(sampleRate * 0.2));
+      const cs = Math.max(0, st.catchIndex - halfWin);
+      const ce = Math.min(data.length - 1, st.catchIndex + halfWin);
+      let catchPeak = 0;
+      for (let k = cs; k <= ce; k++) if (data[k].s1mag > catchPeak) catchPeak = data[k].s1mag;
+      if (si > 0) {
+        const prevFin = strokes[si - 1].finishIndex;
+        // Trim 2 samples off each end so the catch peak / tap-down edges
+        // don't contaminate the quiet-glide baseline.
+        if (prevFin >= 0 && st.catchIndex > prevFin + 8) {
+          const recStart = prevFin + 2;
+          const recEnd   = st.catchIndex - 2;
+          const recVals: number[] = [];
+          for (let k = recStart; k <= recEnd; k++) recVals.push(data[k].s1mag);
+          recVals.sort((a, b) => a - b);
+          const baseline = recVals[Math.floor(recVals.length / 2)];
+          st.catchImpact = Math.max(0, Math.round((catchPeak - baseline) * 100) / 100);
+        }
+      }
+
+      // 3) Recovery smoothness: CV of s1mag over finish → next catch.
+      if (nextC > st.finishIndex + 4) {
+        let sum = 0, sumSq = 0, m = 0;
+        for (let k = st.finishIndex; k <= nextC; k++) { sum += data[k].s1mag; m++; }
+        const mean = sum / m;
+        for (let k = st.finishIndex; k <= nextC; k++) sumSq += (data[k].s1mag - mean) ** 2;
+        const sd = Math.sqrt(sumSq / m);
+        // Floor on the mean — if the boat sensor read essentially zero
+        // (sensor unplugged or saturated) the ratio would explode. With NaN
+        // sentinel, "unmeasured" stays NaN and is filtered out of the avg.
+        if (mean > 0.1) st.recoveryCV = Math.round((sd / mean) * 1000) / 10;
+      }
+    }
+
+    // Session-level boat-as-ground aggregates — filter by validity, NOT by
+    // value. A truly-zero boatSyncR is a legitimate "totally out of sync"
+    // reading; dropping it would bias the average upward. NaN = unmeasured.
+    const syncStrokes     = strokes.filter(s => Number.isFinite(s.boatSyncR));
+    const impactStrokes   = strokes.filter(s => Number.isFinite(s.catchImpact));
+    const recoveryStrokes = strokes.filter(s => Number.isFinite(s.recoveryCV));
+    const avgBoatSyncR     = syncStrokes.length > 0
+      ? Math.round(meanOf(syncStrokes.map(s => s.boatSyncR))     * 1000) / 1000 : 0;
+    const avgCatchImpact   = impactStrokes.length > 0
+      ? Math.round(meanOf(impactStrokes.map(s => s.catchImpact)) * 100) / 100 : 0;
+    const avgRecoveryCV    = recoveryStrokes.length > 0
+      ? Math.round(meanOf(recoveryStrokes.map(s => s.recoveryCV)) * 10) / 10 : 0;
+    // Treat sync as "valid" only if the oar sensor was actually live. Boat
+    // sensor alone can't tell us anything about handle-to-boat coupling.
+    const boatSyncValid = (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid === true
+      && syncStrokes.length >= 3;
+
     // ── Stroke length (handle travel during drive) ──────────────────────────
     // stroke_length_m = arc_radians × inboard_metres. Use the user-supplied
     // inboard from boat config when set; otherwise fall back to defaults
@@ -1903,6 +2008,7 @@ export default function Analyzer() {
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
       avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
       avgDriveSec, avgRecoverySec, driveRecoveryRatio, featherCVPct,
+      avgBoatSyncR, avgCatchImpact, avgRecoveryCV, boatSyncValid,
       oarHeightValid,
       avgPeakForce: forceMean,
       inboardM: INBOARD_M,
@@ -4513,6 +4619,79 @@ export default function Analyzer() {
                   color: !v ? "text-muted-foreground"
                     : stats.featherCVPct < 12 ? "text-green-600 dark:text-green-400"
                     : stats.featherCVPct < 25 ? "text-orange-500"
+                    : "text-red-500",
+                },
+              ];
+            })().map(({ label, value, sub, color }) => (
+              <Card key={label}>
+                <CardContent className="p-4">
+                  <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
+                  <p className={`text-xl font-bold mt-1 leading-tight ${color}`}>{value}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </div>
+
+        {/* ── Boat Run & Rower-Boat Sync ─────────────────────────────────── */}
+        {/* Boat accelerometer = inertial reference ("ground"). These metrics
+            describe how well the rower moves WITH the boat instead of
+            disturbing its motion. Catch Impact and Recovery Smoothness work
+            from the boat sensor alone; Sync needs the oar sensor too. */}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-sm font-semibold text-foreground">Boat Run & Rower-Boat Sync</h3>
+            <p className="text-xs text-muted-foreground">Boat sensor as inertial reference · move with the boat</p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(() => {
+              const sv = stats.boatSyncValid;
+              const r  = stats.avgBoatSyncR;
+              const ci = stats.avgCatchImpact;
+              const rc = stats.avgRecoveryCV;
+              // Each metric is "available" when its session aggregate is a
+              // finite number — the per-stroke pass writes NaN for unmeasured
+              // strokes and the averages skip them, so a >0 average means
+              // we have at least one valid reading.
+              const ciOK = Number.isFinite(ci) && ci > 0;
+              const rcOK = Number.isFinite(rc) && rc > 0;
+              return [
+                {
+                  label: "Rower-Boat Sync",
+                  value: sv ? r.toFixed(2) : "—",
+                  sub: !sv ? "Needs both boat + oar sensors"
+                    : r >= 0.7 ? "In sync — moving with the boat"
+                    : r >= 0.4 ? "Partially in sync"
+                    : r >= 0   ? "Out of phase — fighting the boat"
+                    : "Anti-correlated motion",
+                  color: !sv ? "text-muted-foreground"
+                    : r >= 0.7 ? "text-green-600 dark:text-green-400"
+                    : r >= 0.4 ? "text-orange-500"
+                    : "text-red-500",
+                },
+                {
+                  label: "Catch Impact",
+                  value: ciOK ? `${ci.toFixed(2)} m/s²` : "—",
+                  sub: !ciOK ? "Need stroke detection"
+                    : ci < 1.5 ? "Quiet catch — minimal boat check"
+                    : ci < 3.5 ? "Moderate catch check"
+                    : "Hard check — slamming the catch",
+                  color: !ciOK ? "text-muted-foreground"
+                    : ci < 1.5 ? "text-green-600 dark:text-green-400"
+                    : ci < 3.5 ? "text-orange-500"
+                    : "text-red-500",
+                },
+                {
+                  label: "Recovery Smoothness",
+                  value: rcOK ? `${rc.toFixed(1)}% CV` : "—",
+                  sub: !rcOK ? "Need stroke detection"
+                    : rc < 8  ? "Smooth glide — boat is set"
+                    : rc < 15 ? "Some variability in the slide"
+                    : "Choppy recovery — disturbing boat run",
+                  color: !rcOK ? "text-muted-foreground"
+                    : rc < 8  ? "text-green-600 dark:text-green-400"
+                    : rc < 15 ? "text-orange-500"
                     : "text-red-500",
                 },
               ];
