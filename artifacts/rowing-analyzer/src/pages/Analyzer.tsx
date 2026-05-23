@@ -6,7 +6,7 @@ import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle, X, Loader2 } from "lucide-react";
 import { useLocation } from "wouter";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -815,6 +815,12 @@ function quickSummary(data: DataPoint[], nkMeta?: NkMeta, fitMeta?: FitMeta): Se
 
 export default function Analyzer() {
   const [isDragging, setIsDragging]           = useState(false);
+  // Files queued in the upload dropzone awaiting the user clicking
+  // "Upload & analyze". Each entry caches its classified kind so we can render
+  // a coloured badge without re-sniffing the file.
+  const [stagedFiles, setStagedFiles]         = useState<{ file: File; kind: "excel" | "nk-csv" | "fit" | "unknown" }[]>([]);
+  const [isStaging, setIsStaging]             = useState(false);
+  const [isProcessingStaged, setIsProcessingStaged] = useState(false);
   const [sessions, setSessions]               = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(() => loadLastBoatConfig(DEFAULT_BOAT_CONFIG) ?? DEFAULT_BOAT_CONFIG);
@@ -950,17 +956,10 @@ export default function Analyzer() {
     return "unknown";
   }, []);
 
-  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragging(false);
-    let fileList: File[] = [];
-    if ("dataTransfer" in e) {
-      if (e.dataTransfer.files?.length > 0) fileList = Array.from(e.dataTransfer.files);
-    } else if ("target" in e && (e.target as HTMLInputElement).files?.length) {
-      fileList = Array.from((e.target as HTMLInputElement).files as FileList);
-      // Reset the input so re-selecting the same file fires onChange.
-      (e.target as HTMLInputElement).value = "";
-    }
+  // Process one or many files immediately — classify, then either batch-process
+  // each as its own session or merge them into one richer session. Used both by
+  // the legacy "Attach Garmin" inline picker and by the staged-upload flow.
+  const processFiles = useCallback(async (fileList: File[]) => {
     if (fileList.length === 0) return;
 
     // Classify everything first so we can split single vs merge behaviour.
@@ -1168,6 +1167,81 @@ export default function Analyzer() {
     if (isSignedIn) saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toast, workoutDescription, boatConfig, isSignedIn, uploadVisibility, readExcelFile]);
+
+  // ── Upload staging ────────────────────────────────────────────────────────
+  // The dropzone collects files into `stagedFiles` instead of processing them
+  // immediately. The user keeps adding files (xlsx + NK csv + FIT for the same
+  // session) and clicks "Upload & analyze" to kick off `processFiles`. Dedupe
+  // by name+size so re-dropping the same file is idempotent.
+  const stageFiles = useCallback(async (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    setIsStaging(true);
+    try {
+      const classified = await Promise.all(
+        incoming.map(async (f) => ({ file: f, kind: await classifyFile(f) as ("excel"|"nk-csv"|"fit"|"unknown") })),
+      );
+      setStagedFiles(prev => {
+        const seen = new Set(prev.map(p => `${p.file.name}::${p.file.size}`));
+        const merged = [...prev];
+        for (const c of classified) {
+          const key = `${c.file.name}::${c.file.size}`;
+          if (!seen.has(key)) {
+            merged.push(c);
+            seen.add(key);
+          }
+        }
+        return merged;
+      });
+    } finally {
+      setIsStaging(false);
+    }
+  }, [classifyFile]);
+
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    let fileList: File[] = [];
+    if ("dataTransfer" in e) {
+      if (e.dataTransfer.files?.length > 0) fileList = Array.from(e.dataTransfer.files);
+    } else if ("target" in e && (e.target as HTMLInputElement).files?.length) {
+      fileList = Array.from((e.target as HTMLInputElement).files as FileList);
+      (e.target as HTMLInputElement).value = "";
+    }
+    await stageFiles(fileList);
+  }, [stageFiles]);
+
+  // Legacy direct-process handler retained for in-session pickers (e.g. the
+  // "Attach Garmin" button on an existing session card) where staging would
+  // just add friction.
+  const handleFileUploadDirect = useCallback(async (e: React.ChangeEvent<HTMLInputElement> | React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    let fileList: File[] = [];
+    if ("dataTransfer" in e) {
+      if (e.dataTransfer.files?.length > 0) fileList = Array.from(e.dataTransfer.files);
+    } else if ("target" in e && (e.target as HTMLInputElement).files?.length) {
+      fileList = Array.from((e.target as HTMLInputElement).files as FileList);
+      (e.target as HTMLInputElement).value = "";
+    }
+    await processFiles(fileList);
+  }, [processFiles]);
+
+  const removeStagedFile = useCallback((idx: number) => {
+    setStagedFiles(prev => prev.filter((_, i) => i !== idx));
+  }, []);
+
+  const clearStagedFiles = useCallback(() => setStagedFiles([]), []);
+
+  const processStagedFiles = useCallback(async () => {
+    if (stagedFiles.length === 0) return;
+    setIsProcessingStaged(true);
+    try {
+      await processFiles(stagedFiles.map(s => s.file));
+      setStagedFiles([]);
+    } finally {
+      setIsProcessingStaged(false);
+    }
+  }, [stagedFiles, processFiles]);
 
   // ── Derive active session ─────────────────────────────────────────────────
 
@@ -3437,12 +3511,81 @@ export default function Analyzer() {
             <UploadCloud className="h-6 w-6" />
           </div>
           <h3 className="text-base font-semibold mb-1">Drag and drop file(s)</h3>
-          <p className="text-sm text-muted-foreground mb-4">Drop one file or several at once — accelerometer (.xlsx / .xls), NK SpeedCoach (.csv) and Garmin (.fit) get merged into a single richer session.</p>
+          <p className="text-sm text-muted-foreground mb-4">Drop one file or several at once — accelerometer (.xlsx / .xls), NK SpeedCoach (.csv) and Garmin (.fit) get merged into a single richer session. Add as many as you need, then click <span className="font-medium text-foreground">Upload &amp; analyze</span>.</p>
           <div className="relative">
             <input data-testid="input-file" type="file" multiple className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.csv,.fit" onChange={handleFileUpload} />
-            <Button data-testid="button-select-file" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Select File</Button>
+            <Button data-testid="button-select-file" size="sm" disabled={isStaging || isProcessingStaged}>
+              <UploadCloud className="h-4 w-4 mr-2" /> {stagedFiles.length > 0 ? "Add more files" : "Select File"}
+            </Button>
           </div>
         </div>
+
+        {/* Staged-files panel — files wait here until the user clicks
+            "Upload & analyze". Each row shows the file name, size, and a
+            coloured kind badge (or a warning for unsupported types). */}
+        {stagedFiles.length > 0 && (
+          <div data-testid="staged-files" className="rounded-lg border border-border bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold">
+                {stagedFiles.length} file{stagedFiles.length === 1 ? "" : "s"} ready
+                {(() => {
+                  const counts = stagedFiles.reduce((acc, s) => { acc[s.kind] = (acc[s.kind] ?? 0) + 1; return acc; }, {} as Record<string, number>);
+                  const willMerge =
+                    stagedFiles.length > 1 &&
+                    (counts.excel ?? 0) <= 1 &&
+                    (counts["nk-csv"] ?? 0) <= 1 &&
+                    (counts.fit ?? 0) <= 1 &&
+                    (counts.unknown ?? 0) === 0;
+                  return (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">
+                      {willMerge ? "→ will merge into one session" : stagedFiles.length > 1 ? "→ will load as separate sessions" : ""}
+                    </span>
+                  );
+                })()}
+              </p>
+              <Button variant="ghost" size="sm" onClick={clearStagedFiles} disabled={isProcessingStaged}>Clear all</Button>
+            </div>
+            <ul className="space-y-1.5">
+              {stagedFiles.map((s, i) => {
+                const kindLabel =
+                  s.kind === "excel"  ? { text: "Accelerometer", cls: "bg-primary/10 text-primary border-primary/20" } :
+                  s.kind === "nk-csv" ? { text: "NK SpeedCoach", cls: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20" } :
+                  s.kind === "fit"    ? { text: "Garmin FIT",    cls: "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20" } :
+                                        { text: "Unsupported",   cls: "bg-destructive/10 text-destructive border-destructive/20" };
+                const sizeKb = s.file.size / 1024;
+                const sizeLabel = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${Math.round(sizeKb)} KB`;
+                return (
+                  <li key={`${s.file.name}-${s.file.size}-${i}`} className="flex items-center gap-3 rounded-md bg-muted/40 px-3 py-2">
+                    <span className={`text-[10px] font-medium uppercase tracking-wide border rounded-full px-2 py-0.5 shrink-0 ${kindLabel.cls}`}>{kindLabel.text}</span>
+                    <span className="flex-1 truncate text-sm" title={s.file.name}>{s.file.name}</span>
+                    <span className="text-xs text-muted-foreground tabular-nums shrink-0">{sizeLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeStagedFile(i)}
+                      disabled={isProcessingStaged}
+                      aria-label={`Remove ${s.file.name}`}
+                      className="text-muted-foreground hover:text-destructive disabled:opacity-40 shrink-0"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex flex-col sm:flex-row gap-2 sm:items-center sm:justify-end pt-1">
+              <Button
+                data-testid="button-process-staged"
+                onClick={processStagedFiles}
+                disabled={isProcessingStaged || stagedFiles.every(s => s.kind === "unknown")}
+                className="sm:min-w-[180px]"
+              >
+                {isProcessingStaged
+                  ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Processing…</>
+                  : <><UploadCloud className="h-4 w-4 mr-2" /> Upload &amp; analyze</>}
+              </Button>
+            </div>
+          </div>
+        )}
         {/* Stroke Coach / two-accelerometer setup callout */}
         <div className="bg-primary/5 border border-primary/20 rounded-lg px-4 py-3 flex gap-3 items-start">
           <Activity className="h-4 w-4 text-primary mt-0.5 shrink-0" />
@@ -4273,7 +4416,7 @@ export default function Analyzer() {
           </div>
           <div className="flex items-center gap-2">
             <div className="relative hidden sm:block">
-              <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.fit" onChange={handleFileUpload} />
+              <input type="file" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept=".xlsx,.xls,.fit" onChange={handleFileUploadDirect} />
               <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Add Session</Button>
             </div>
             {/* Attach Garmin FIT to the active session */}
