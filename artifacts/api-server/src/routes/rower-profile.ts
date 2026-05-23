@@ -52,11 +52,16 @@ router.put("/", requireAuth, async (req, res) => {
   if (b.sweepExperience && VALID_EXPERIENCE.has(b.sweepExperience)) updates.sweepExperience = b.sweepExperience;
   if (b.scullExperience && VALID_EXPERIENCE.has(b.scullExperience)) updates.scullExperience = b.scullExperience;
   if (b.sidePreference && VALID_SIDE.has(b.sidePreference)) updates.sidePreference = b.sidePreference;
-  if (b.yearsRowing === null || typeof b.yearsRowing === "number") updates.yearsRowing = b.yearsRowing;
-  if (b.height === null || typeof b.height === "number") updates.height = b.height;
-  if (b.weight === null || typeof b.weight === "number") updates.weight = b.weight;
+  // Integer columns in Postgres reject fractional values with a 500. Coerce to
+  // whole numbers here as a safety net — clients may still send legacy fractional
+  // values from older buggy state. `Number.isFinite` guards against NaN/Infinity.
+  const toInt = (n: number | null | undefined): number | null | undefined =>
+    n === null || n === undefined ? n : Number.isFinite(n) ? Math.round(n) : undefined;
+  if (b.yearsRowing === null || typeof b.yearsRowing === "number") updates.yearsRowing = toInt(b.yearsRowing);
+  if (b.height === null || typeof b.height === "number") updates.height = toInt(b.height);
+  if (b.weight === null || typeof b.weight === "number") updates.weight = toInt(b.weight);
   if (typeof b.bio === "string") updates.bio = b.bio.slice(0, 1000);
-  if (b.age === null || (typeof b.age === "number" && b.age >= 0 && b.age < 130)) updates.age = b.age;
+  if (b.age === null || (typeof b.age === "number" && b.age >= 0 && b.age < 130)) updates.age = toInt(b.age);
   if (typeof b.pronouns === "string") updates.pronouns = b.pronouns.slice(0, 40);
   if (b.discipline && VALID_DISCIPLINE.has(b.discipline)) updates.discipline = b.discipline;
   if (typeof b.sex === "string" && VALID_SEX.has(b.sex)) updates.sex = b.sex;
