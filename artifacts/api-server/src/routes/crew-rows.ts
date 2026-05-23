@@ -6,6 +6,7 @@ import {
   crewRowMembersTable,
   sessionsTable,
   usersTable,
+  teamMembersTable,
 } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
@@ -107,13 +108,16 @@ router.post("/", requireAuth, async (req, res) => {
     status: "joined",
     joinedAt: new Date(),
   });
-  // Add invites — only team-mates of the organizer
+  // Add invites — only team-mates of the organizer on the crew row's team
   if (invites?.length && me?.teamId) {
-    const validUsers = await db
+    const teamMates = await db
       .select()
-      .from(usersTable)
-      .where(inArray(usersTable.clerkUserId, invites.map(i => i.userId)));
-    const validSet = new Set(validUsers.filter(u => u.teamId === me.teamId).map(u => u.clerkUserId));
+      .from(teamMembersTable)
+      .where(and(
+        eq(teamMembersTable.teamId, me.teamId),
+        inArray(teamMembersTable.userId, invites.map(i => i.userId)),
+      ));
+    const validSet = new Set(teamMates.map(m => m.userId));
     const rows = invites
       .filter(i => validSet.has(i.userId) && i.userId !== userId)
       .map(i => ({
@@ -156,10 +160,21 @@ router.post("/:id/invite", requireAuth, async (req, res) => {
     res.status(404).json({ error: "User not found" });
     return;
   }
-  // Enforce: invitee must share a team with the organizer (and crew row must have one).
-  const [organizer] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
-  if (!organizer?.teamId || target.teamId !== organizer.teamId) {
-    res.status(403).json({ error: "Team-mates must be on your team" });
+  // Enforce: both organizer and invitee must be current members of the crew row's team.
+  if (!crew.teamId) {
+    res.status(400).json({ error: "Team row has no team" });
+    return;
+  }
+  const sharedMembers = await db
+    .select()
+    .from(teamMembersTable)
+    .where(and(
+      eq(teamMembersTable.teamId, crew.teamId),
+      inArray(teamMembersTable.userId, [userId, inviteeId]),
+    ));
+  const memberSet = new Set(sharedMembers.map(m => m.userId));
+  if (!memberSet.has(userId) || !memberSet.has(inviteeId)) {
+    res.status(403).json({ error: "Both you and the invitee must be on this team row's team" });
     return;
   }
   // Reject duplicates

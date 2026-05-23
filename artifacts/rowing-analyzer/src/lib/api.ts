@@ -59,13 +59,22 @@ export const updateMe = (body: { displayName?: string; role?: string }): Promise
   apiFetch("/users/me", { method: "PUT", body: JSON.stringify(body) });
 
 // Teams
+export interface ApiTeamSummary {
+  team: ApiTeam;
+  members: ApiTeamMember[];
+}
 export const createTeam = (name: string): Promise<ApiTeam> =>
   apiFetch("/teams", { method: "POST", body: JSON.stringify({ name }) });
 export const joinTeam = (inviteCode: string): Promise<ApiTeam> =>
   apiFetch("/teams/join", { method: "POST", body: JSON.stringify({ inviteCode }) });
 export const leaveTeam = (): Promise<void> =>
   apiFetch("/teams/leave", { method: "DELETE" });
+export const leaveSpecificTeam = (teamId: string): Promise<void> =>
+  apiFetch(`/teams/${teamId}/leave`, { method: "DELETE" });
+export const setActiveTeam = (teamId: string | null): Promise<void> =>
+  apiFetch("/teams/active", { method: "POST", body: JSON.stringify({ teamId }) });
 export const getMyTeam = (): Promise<ApiTeamInfo | null> => apiFetch("/teams/mine");
+export const getAllMyTeams = (): Promise<ApiTeamSummary[]> => apiFetch("/teams/all");
 export const getTeamSessions = (): Promise<ApiSession[]> => apiFetch("/teams/sessions");
 
 // Crew rows

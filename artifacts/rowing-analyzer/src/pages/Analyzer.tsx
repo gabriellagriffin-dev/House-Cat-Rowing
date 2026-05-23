@@ -31,8 +31,8 @@ import {
 } from "@/lib/boatConfigStorage";
 import {
   getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
-  setVisibility as apiSetVisibility, getMyTeam, getTeamSessions,
-  type ApiUser, type ApiTeamInfo, type ApiSession,
+  setVisibility as apiSetVisibility, getMyTeam, getAllMyTeams, getTeamSessions,
+  type ApiUser, type ApiTeamInfo, type ApiTeamSummary, type ApiSession,
 } from "@/lib/api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -553,6 +553,7 @@ export default function Analyzer() {
   const [savedIds, setSavedIds]               = useState<Set<string>>(new Set());
   const [sessionVisibility, setSessionVisibility] = useState<Map<string, "private" | "team">>(new Map());
   const [teamInfo, setTeamInfo]               = useState<ApiTeamInfo | null>(null);
+  const [allTeams, setAllTeams]               = useState<ApiTeamSummary[]>([]);
   const [teamSessions, setTeamSessions]       = useState<ApiSession[]>([]);
 
   // Stable ref so handleFileUpload (defined before saveSessionToAccount) can call it
@@ -1205,11 +1206,12 @@ export default function Analyzer() {
   const syncAccount = useCallback(async () => {
     if (!isSignedIn) return;
     try {
-      const [me, saved, team] = await Promise.all([getMe(), listSessions(), getMyTeam()]);
+      const [me, saved, team, teams] = await Promise.all([getMe(), listSessions(), getMyTeam(), getAllMyTeams()]);
       setAccountUser(me);
       setSavedIds(new Set(saved.map(s => s.id)));
       setSessionVisibility(new Map(saved.map(s => [s.id, s.visibility as "private" | "team"])));
       setTeamInfo(team);
+      setAllTeams(teams);
       if (team && me.role === "coach") {
         const ts = await getTeamSessions();
         setTeamSessions(ts);
@@ -3011,8 +3013,10 @@ export default function Analyzer() {
                   {teamSubTab === "members" && (
                     <TeamPanel
                       teamInfo={teamInfo}
+                      allTeams={allTeams}
                       teamSessions={teamSessions}
                       userRole={accountUser?.role ?? "rower"}
+                      myUserId={accountUser?.clerkUserId ?? ""}
                       onTeamChanged={syncAccount}
                       formatDuration={formatDuration}
                     />
@@ -3023,6 +3027,7 @@ export default function Analyzer() {
                       ? <CrewRowsPanel
                           myUserId={accountUser.clerkUserId}
                           teamInfo={teamInfo}
+                          allTeams={allTeams}
                           mySessions={pastSessions.map(s => ({
                             id: s.id,
                             userId: accountUser.clerkUserId,

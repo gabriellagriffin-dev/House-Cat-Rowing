@@ -10,12 +10,13 @@ import {
   respondToCrewInvite, linkSessionToCrewRow, deleteCrewRow, removeCrewMember,
   joinTeam,
   type ApiCrewRow, type ApiCrewRowDetail, type ApiCrewRowMember,
-  type ApiSession, type ApiTeamInfo,
+  type ApiSession, type ApiTeamInfo, type ApiTeamSummary,
 } from "@/lib/api";
 
 interface Props {
   myUserId: string;
   teamInfo: ApiTeamInfo | null;
+  allTeams?: ApiTeamSummary[];
   mySessions: ApiSession[];
   formatDuration: (s: number) => string;
   onTeamChanged?: () => void;
@@ -207,7 +208,8 @@ function buildOverlay(
 
 // ─── Main panel ──────────────────────────────────────────────────────────────
 
-export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDuration, onTeamChanged }: Props) {
+export default function CrewRowsPanel({ myUserId, teamInfo, allTeams, mySessions, formatDuration, onTeamChanged }: Props) {
+  const teams: ApiTeamSummary[] = allTeams ?? (teamInfo ? [{ team: teamInfo.team, members: teamInfo.members }] : []);
   const [crewRows, setCrewRows] = useState<ApiCrewRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -267,7 +269,7 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
       )}
 
       {/* ── Section 1: Your teams & team-mates ─────────────────────────────── */}
-      {teamInfo && (
+      {teams.length > 0 && (
         <section className="space-y-2">
           <div>
             <h3 className="text-sm font-semibold flex items-center gap-1.5">
@@ -277,34 +279,48 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
               Roster of teams you belong to. Team-mates here are the candidates you can pull into any team row.
             </p>
           </div>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">{teamInfo.team.name}</CardTitle>
-              <CardDescription className="text-xs">
-                {teamInfo.members.length} member{teamInfo.members.length !== 1 ? "s" : ""}
-                {" · invite code "}<code className="bg-muted px-1 rounded">{teamInfo.team.inviteCode}</code>
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="flex flex-wrap gap-1.5">
-                {teamInfo.members.map(m => {
-                  const isMe = m.clerkUserId === myUserId;
-                  return (
-                    <span key={m.clerkUserId}
-                      className={`px-2 py-1 rounded-md text-xs border ${
-                        isMe
-                          ? "bg-primary/10 border-primary/40 text-primary font-semibold"
-                          : "bg-background border-border text-foreground"
-                      }`}>
-                      {m.displayName || m.clerkUserId.slice(0, 8)}
-                      {m.role === "coach" && <span className="ml-1 text-[10px] opacity-70">coach</span>}
-                      {isMe && <span className="ml-1 text-[10px] opacity-70">you</span>}
-                    </span>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
+          <div className="space-y-2">
+            {teams.map(({ team, members }) => {
+              const isActive = teamInfo?.team.id === team.id;
+              return (
+                <Card key={team.id} className={isActive ? "border-primary/50" : ""}>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm font-semibold flex items-center gap-2 flex-wrap">
+                      {team.name}
+                      {isActive && (
+                        <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30">
+                          Active
+                        </span>
+                      )}
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      {members.length} member{members.length !== 1 ? "s" : ""}
+                      {" · invite code "}<code className="bg-muted px-1 rounded">{team.inviteCode}</code>
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="flex flex-wrap gap-1.5">
+                      {members.map(m => {
+                        const isMe = m.clerkUserId === myUserId;
+                        return (
+                          <span key={m.clerkUserId}
+                            className={`px-2 py-1 rounded-md text-xs border ${
+                              isMe
+                                ? "bg-primary/10 border-primary/40 text-primary font-semibold"
+                                : "bg-background border-border text-foreground"
+                            }`}>
+                            {m.displayName || m.clerkUserId.slice(0, 8)}
+                            {m.role === "coach" && <span className="ml-1 text-[10px] opacity-70">coach</span>}
+                            {isMe && <span className="ml-1 text-[10px] opacity-70">you</span>}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
         </section>
       )}
 

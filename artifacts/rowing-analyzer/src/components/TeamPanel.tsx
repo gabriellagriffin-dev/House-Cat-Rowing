@@ -1,203 +1,228 @@
 import { useState } from "react";
-import { Users, Plus, LogIn, Copy, LogOut, Shield } from "lucide-react";
+import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import {
-  ApiTeamInfo, ApiSession,
-  createTeam, joinTeam, leaveTeam,
+  ApiTeamInfo, ApiSession, ApiTeamSummary,
+  createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
 } from "@/lib/api";
 
 interface TeamPanelProps {
   teamInfo: ApiTeamInfo | null;
+  allTeams: ApiTeamSummary[];
   teamSessions: ApiSession[];
   userRole: string;
+  myUserId: string;
   onTeamChanged: () => void;
   formatDuration: (s: number) => string;
 }
 
-export default function TeamPanel({ teamInfo, teamSessions, userRole, onTeamChanged, formatDuration }: TeamPanelProps) {
-  const [mode, setMode] = useState<"idle" | "create" | "join">("idle");
+export default function TeamPanel({
+  teamInfo, allTeams, teamSessions, userRole, myUserId, onTeamChanged, formatDuration,
+}: TeamPanelProps) {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copiedFor, setCopiedFor] = useState<string | null>(null);
+
+  const activeTeamId = teamInfo?.team.id ?? null;
 
   async function handleCreate() {
     if (!name.trim()) return;
     setBusy(true); setError("");
-    try { await createTeam(name.trim()); onTeamChanged(); setMode("idle"); setName(""); }
+    try { await createTeam(name.trim()); onTeamChanged(); setName(""); }
     catch (e: unknown) { setError(e instanceof Error ? e.message : "Failed"); }
     finally { setBusy(false); }
   }
 
   async function handleJoin() {
-    if (!code.trim()) return;
+    if (code.trim().length !== 6) return;
     setBusy(true); setError("");
-    try { await joinTeam(code.trim()); onTeamChanged(); setMode("idle"); setCode(""); }
+    try { await joinTeam(code.trim().toUpperCase()); onTeamChanged(); setCode(""); }
     catch (e: unknown) { setError(e instanceof Error ? e.message : "Invalid code"); }
     finally { setBusy(false); }
   }
 
-  async function handleLeave() {
-    if (!confirm("Leave team?")) return;
+  async function handleLeave(teamId: string, teamName: string) {
+    if (!confirm(`Leave "${teamName}"?`)) return;
     setBusy(true);
-    try { await leaveTeam(); onTeamChanged(); }
+    try { await leaveSpecificTeam(teamId); onTeamChanged(); }
     finally { setBusy(false); }
   }
 
-  function copyInvite() {
-    if (!teamInfo) return;
-    navigator.clipboard.writeText(teamInfo.team.inviteCode);
-    setCopied(true); setTimeout(() => setCopied(false), 2000);
+  async function handleSetActive(teamId: string) {
+    if (teamId === activeTeamId) return;
+    setBusy(true);
+    try { await setActiveTeam(teamId); onTeamChanged(); }
+    finally { setBusy(false); }
   }
 
-  if (!teamInfo) {
-    return (
-      <div className="max-w-xl mx-auto space-y-4">
-        <div className="text-center py-12 space-y-3">
-          <div className="h-14 w-14 bg-sky-50 dark:bg-sky-900/20 rounded-full flex items-center justify-center mx-auto">
-            <Users className="h-7 w-7 text-sky-500" />
-          </div>
-          <h2 className="font-semibold text-lg">Join or create a team</h2>
-          <p className="text-sm text-muted-foreground">Teams let coaches see shared sessions from all rowers in the group.</p>
-        </div>
-
-        {mode === "idle" && (
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <Button className="bg-sky-500 hover:bg-sky-600 text-white" onClick={() => setMode("create")}>
-              <Plus className="h-4 w-4 mr-2" /> Create team
-            </Button>
-            <Button variant="outline" onClick={() => setMode("join")}>
-              <LogIn className="h-4 w-4 mr-2" /> Join with code
-            </Button>
-          </div>
-        )}
-
-        {mode === "create" && (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Create a team</CardTitle>
-              <CardDescription>You'll get an invite code to share with your rowers.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <input
-                autoFocus
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="Team name"
-                className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-sky-500/40"
-                onKeyDown={e => e.key === "Enter" && handleCreate()}
-              />
-              {error && <p className="text-xs text-red-500">{error}</p>}
-              <div className="flex gap-2">
-                <Button className="flex-1 bg-sky-500 hover:bg-sky-600 text-white" onClick={handleCreate} disabled={busy || !name.trim()}>
-                  {busy ? "Creating…" : "Create"}
-                </Button>
-                <Button variant="outline" onClick={() => { setMode("idle"); setError(""); }}>Cancel</Button>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
-        {mode === "join" && (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Join a team</CardTitle>
-              <CardDescription>Enter the 6-character invite code from your coach.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <input
-                autoFocus
-                value={code}
-                onChange={e => setCode(e.target.value.toUpperCase())}
-                placeholder="XXXXXX"
-                maxLength={6}
-                className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground uppercase tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/40"
-                onKeyDown={e => e.key === "Enter" && handleJoin()}
-              />
-              {error && <p className="text-xs text-red-500">{error}</p>}
-              <div className="flex gap-2">
-                <Button className="flex-1 bg-sky-500 hover:bg-sky-600 text-white" onClick={handleJoin} disabled={busy || code.length !== 6}>
-                  {busy ? "Joining…" : "Join"}
-                </Button>
-                <Button variant="outline" onClick={() => { setMode("idle"); setError(""); }}>Cancel</Button>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-      </div>
-    );
+  function copyInvite(teamId: string, inviteCode: string) {
+    navigator.clipboard.writeText(inviteCode);
+    setCopiedFor(teamId);
+    setTimeout(() => setCopiedFor(c => (c === teamId ? null : c)), 2000);
   }
 
-  const { team, members } = teamInfo;
   const isCoach = userRole === "coach";
 
   return (
     <div className="space-y-6 max-w-3xl">
-      {/* Team card */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Users className="h-4 w-4 text-sky-500" /> {team.name}
-              </CardTitle>
-              <CardDescription>{members.length} member{members.length !== 1 ? "s" : ""}</CardDescription>
-            </div>
-            <Button variant="ghost" size="sm" onClick={handleLeave} disabled={busy} className="text-muted-foreground hover:text-red-500">
-              <LogOut className="h-4 w-4 mr-1" /> Leave
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {/* Invite code */}
-          <div className="flex items-center gap-3 bg-muted/40 rounded-lg px-4 py-3">
-            <div className="flex-1">
-              <p className="text-xs text-muted-foreground font-medium mb-0.5">Invite code</p>
-              <p className="font-mono font-bold text-lg tracking-widest text-sky-600">{team.inviteCode}</p>
-            </div>
-            <Button variant="outline" size="sm" onClick={copyInvite}>
-              <Copy className="h-3.5 w-3.5 mr-1" /> {copied ? "Copied!" : "Copy"}
-            </Button>
-          </div>
+      {/* Header */}
+      <div>
+        <h2 className="text-lg font-semibold flex items-center gap-2">
+          <Users className="h-5 w-5 text-primary" /> Your teams
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          You can belong to as many teams as you like. Your <span className="font-medium text-foreground">active team</span> is
+          the one new sessions and team rows are shared with by default — switch any time.
+        </p>
+      </div>
 
-          {/* Members */}
-          <div>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Members</p>
-            <div className="space-y-1">
-              {members.map(m => (
-                <div key={m.clerkUserId} className="flex items-center gap-3 py-1.5">
-                  <div className="h-7 w-7 rounded-full bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300 flex items-center justify-center text-xs font-bold shrink-0">
-                    {(m.displayName || "?").slice(0, 2).toUpperCase()}
+      {/* Teams list */}
+      {allTeams.length === 0 ? (
+        <Card>
+          <CardContent className="p-6 text-sm text-muted-foreground text-center">
+            You're not on any teams yet. Create one or join with an invite code below.
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {allTeams.map(({ team, members }) => {
+            const isActive = team.id === activeTeamId;
+            return (
+              <Card key={team.id} className={isActive ? "border-primary/60" : ""}>
+                <CardHeader className="pb-3">
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="min-w-0">
+                      <CardTitle className="text-base flex items-center gap-2 flex-wrap">
+                        <Users className="h-4 w-4 text-sky-500 shrink-0" />
+                        <span className="truncate">{team.name}</span>
+                        {isActive && (
+                          <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30">
+                            Active
+                          </span>
+                        )}
+                      </CardTitle>
+                      <CardDescription>
+                        {members.length} member{members.length !== 1 ? "s" : ""}
+                      </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {!isActive && (
+                        <Button variant="outline" size="sm" onClick={() => handleSetActive(team.id)} disabled={busy}>
+                          <Star className="h-3.5 w-3.5 mr-1" /> Set active
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleLeave(team.id, team.name)}
+                        disabled={busy}
+                        className="text-muted-foreground hover:text-red-500">
+                        <LogOut className="h-3.5 w-3.5 mr-1" /> Leave
+                      </Button>
+                    </div>
                   </div>
-                  <span className="text-sm flex-1 font-medium">{m.displayName || "(unnamed)"}</span>
-                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                    m.role === "coach"
-                      ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700"
-                      : "bg-sky-50 dark:bg-sky-900/20 text-sky-600"
-                  }`}>
-                    {m.role}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {/* Invite code */}
+                  <div className="flex items-center gap-3 bg-muted/40 rounded-lg px-3 py-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide mb-0.5">Invite code</p>
+                      <p className="font-mono font-bold text-base tracking-widest text-sky-600">{team.inviteCode}</p>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => copyInvite(team.id, team.inviteCode)}>
+                      {copiedFor === team.id
+                        ? <><CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Copied</>
+                        : <><Copy className="h-3.5 w-3.5 mr-1" /> Copy</>}
+                    </Button>
+                  </div>
 
-      {/* Team sessions (coach only) */}
-      {isCoach && (
+                  {/* Members */}
+                  <div>
+                    <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Members</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {members.map(m => {
+                        const isMe = m.clerkUserId === myUserId;
+                        return (
+                          <span key={m.clerkUserId}
+                            className={`px-2 py-1 rounded-md text-xs border flex items-center gap-1 ${
+                              isMe
+                                ? "bg-primary/10 border-primary/40 text-primary font-semibold"
+                                : "bg-background border-border text-foreground"
+                            }`}>
+                            {m.displayName || "(unnamed)"}
+                            {m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
+                            {isMe && <span className="text-[10px] opacity-70">you</span>}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Add / join cards — always available */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-1.5"><Plus className="h-4 w-4 text-primary" /> Create a new team</CardTitle>
+            <CardDescription className="text-xs">You'll get an invite code to share.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <input
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="Team name"
+              className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              onKeyDown={e => e.key === "Enter" && handleCreate()}
+            />
+            <Button className="w-full" size="sm" onClick={handleCreate} disabled={busy || !name.trim()}>
+              {busy ? "Creating…" : "Create team"}
+            </Button>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-1.5"><LogIn className="h-4 w-4 text-primary" /> Join with code</CardTitle>
+            <CardDescription className="text-xs">Enter a 6-character invite code.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <input
+              value={code}
+              onChange={e => setCode(e.target.value.toUpperCase().slice(0, 6))}
+              placeholder="XXXXXX"
+              maxLength={6}
+              className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground uppercase tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
+              onKeyDown={e => e.key === "Enter" && handleJoin()}
+            />
+            <Button className="w-full" size="sm" onClick={handleJoin} disabled={busy || code.trim().length !== 6}>
+              {busy ? "Joining…" : "Join team"}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+
+      {error && <p className="text-xs text-red-500">{error}</p>}
+
+      {/* Team sessions (coach only, active team) */}
+      {isCoach && teamInfo && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base flex items-center gap-2">
               <Shield className="h-4 w-4 text-purple-500" /> Shared sessions
+              <span className="text-xs font-normal text-muted-foreground">({teamInfo.team.name})</span>
             </CardTitle>
-            <CardDescription>Sessions shared with the team by all rowers.</CardDescription>
+            <CardDescription>Sessions shared with your active team by all rowers.</CardDescription>
           </CardHeader>
           <CardContent>
             {teamSessions.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-6 text-center">No shared sessions yet. Rowers can share sessions from the Workouts tab.</p>
+              <p className="text-sm text-muted-foreground py-6 text-center">No shared sessions yet.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -212,7 +237,7 @@ export default function TeamPanel({ teamInfo, teamSessions, userRole, onTeamChan
                   </thead>
                   <tbody>
                     {teamSessions.map(s => {
-                      const member = members.find(m => m.clerkUserId === s.userId);
+                      const member = teamInfo.members.find(m => m.clerkUserId === s.userId);
                       return (
                         <tr key={s.id} className="border-b border-border/50">
                           <td className="py-2.5 pr-4 font-medium truncate max-w-[160px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>

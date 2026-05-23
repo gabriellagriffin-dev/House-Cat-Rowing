@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { eq, and } from "drizzle-orm";
-import { db, teamsTable, usersTable, sessionsTable } from "@workspace/db";
+import { eq, and, inArray } from "drizzle-orm";
+import { db, teamsTable, teamMembersTable, usersTable, sessionsTable } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
@@ -9,7 +9,27 @@ function makeCode(len = 6) {
   return Math.random().toString(36).slice(2, 2 + len).toUpperCase();
 }
 
-/** POST /api/teams — create a team (any user) */
+/**
+ * Ensure that every team referenced by `users.teamId` for this user has a matching
+ * `team_members` row. Older accounts (pre-multi-team) only have the legacy pointer.
+ */
+async function ensureLegacyMembership(userId: string): Promise<void> {
+  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
+  if (!me?.teamId) return;
+  const existing = await db
+    .select()
+    .from(teamMembersTable)
+    .where(and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, me.teamId)));
+  if (existing.length === 0) {
+    await db.insert(teamMembersTable).values({
+      teamId: me.teamId,
+      userId,
+      role: me.role,
+    }).onConflictDoNothing();
+  }
+}
+
+/** POST /api/teams — create a team (any user). Adds creator as a member and sets as active. */
 router.post("/", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
   const { name } = req.body as { name: string };
@@ -20,12 +40,12 @@ router.post("/", requireAuth, async (req, res) => {
   const id = crypto.randomUUID();
   const inviteCode = makeCode();
   const [team] = await db.insert(teamsTable).values({ id, name: name.trim(), inviteCode, createdBy: userId }).returning();
-  // Creator joins their own team
+  await db.insert(teamMembersTable).values({ teamId: id, userId, role: "rower" }).onConflictDoNothing();
   await db.update(usersTable).set({ teamId: id }).where(eq(usersTable.clerkUserId, userId));
   res.json(team);
 });
 
-/** POST /api/teams/join — join by invite code */
+/** POST /api/teams/join — join by invite code. Adds membership and sets active if none. */
 router.post("/join", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
   const { inviteCode } = req.body as { inviteCode: string };
@@ -38,40 +58,137 @@ router.post("/join", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Team not found" });
     return;
   }
-  await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
+  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "rower" }).onConflictDoNothing();
+  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
+  if (!me?.teamId) {
+    await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
+  }
   res.json(team);
 });
 
-/** DELETE /api/teams/leave — leave current team */
+/** DELETE /api/teams/leave — leave the user's currently active team. */
 router.delete("/leave", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
-  await db.update(usersTable).set({ teamId: null }).where(eq(usersTable.clerkUserId, userId));
+  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
+  if (me?.teamId) {
+    await db.delete(teamMembersTable).where(
+      and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, me.teamId)),
+    );
+  }
+  // Pick a fallback active team from remaining memberships, if any
+  const remaining = await db.select().from(teamMembersTable).where(eq(teamMembersTable.userId, userId));
+  const nextActive = remaining[0]?.teamId ?? null;
+  await db.update(usersTable).set({ teamId: nextActive }).where(eq(usersTable.clerkUserId, userId));
+  res.json({ ok: true, activeTeamId: nextActive });
+});
+
+/** DELETE /api/teams/:id/leave — leave a specific team. */
+router.delete("/:id/leave", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  await db.delete(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+  );
+  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
+  if (me?.teamId === teamId) {
+    const remaining = await db.select().from(teamMembersTable).where(eq(teamMembersTable.userId, userId));
+    await db.update(usersTable).set({ teamId: remaining[0]?.teamId ?? null }).where(eq(usersTable.clerkUserId, userId));
+  }
   res.json({ ok: true });
 });
 
-/** GET /api/teams/mine — get my team + all member summaries */
+/** POST /api/teams/active — switch which team is "active" (must be a member). */
+router.post("/active", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const { teamId } = req.body as { teamId: string | null };
+  if (teamId === null) {
+    await db.update(usersTable).set({ teamId: null }).where(eq(usersTable.clerkUserId, userId));
+    res.json({ ok: true, activeTeamId: null });
+    return;
+  }
+  const [membership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+  );
+  if (!membership) {
+    res.status(403).json({ error: "Not a member of that team" });
+    return;
+  }
+  await db.update(usersTable).set({ teamId }).where(eq(usersTable.clerkUserId, userId));
+  res.json({ ok: true, activeTeamId: teamId });
+});
+
+/** GET /api/teams/mine — active team detail (back-compat with the old single-team UI). */
 router.get("/mine", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
+  await ensureLegacyMembership(userId);
   const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!me?.teamId) {
     res.json(null);
     return;
   }
+  // Verify the active team still exists AND user is still a member; otherwise repair.
+  const [membership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, me.teamId)),
+  );
   const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, me.teamId));
-  if (!team) {
+  if (!team || !membership) {
+    const fallback = await db.select().from(teamMembersTable).where(eq(teamMembersTable.userId, userId)).limit(1);
+    const nextActive = fallback[0]?.teamId ?? null;
+    await db.update(usersTable).set({ teamId: nextActive }).where(eq(usersTable.clerkUserId, userId));
     res.json(null);
     return;
   }
-  const members = await db.select().from(usersTable).where(eq(usersTable.teamId, me.teamId));
+  // Members come from team_members joined with users
+  const memberRows = await db.select().from(teamMembersTable).where(eq(teamMembersTable.teamId, me.teamId));
+  const memberIds = memberRows.map(m => m.userId);
+  const members = memberIds.length === 0
+    ? []
+    : await db.select().from(usersTable).where(inArray(usersTable.clerkUserId, memberIds));
   res.json({ team, members, me });
 });
 
-/** GET /api/teams/sessions — coach: all team sessions visible to team */
+/** GET /api/teams/all — every team the user belongs to, with member rosters. */
+router.get("/all", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  await ensureLegacyMembership(userId);
+  const myMemberships = await db.select().from(teamMembersTable).where(eq(teamMembersTable.userId, userId));
+  if (myMemberships.length === 0) {
+    res.json([]);
+    return;
+  }
+  const teamIds = myMemberships.map(m => m.teamId);
+  const teams = await db.select().from(teamsTable).where(inArray(teamsTable.id, teamIds));
+  const allMemberships = await db.select().from(teamMembersTable).where(inArray(teamMembersTable.teamId, teamIds));
+  const allUserIds = Array.from(new Set(allMemberships.map(m => m.userId)));
+  const users = allUserIds.length === 0
+    ? []
+    : await db.select().from(usersTable).where(inArray(usersTable.clerkUserId, allUserIds));
+  const usersById = new Map(users.map(u => [u.clerkUserId, u]));
+  const out = teams.map(team => {
+    const members = allMemberships
+      .filter(m => m.teamId === team.id)
+      .map(m => usersById.get(m.userId))
+      .filter((u): u is NonNullable<typeof u> => !!u);
+    return { team, members };
+  });
+  res.json(out);
+});
+
+/** GET /api/teams/sessions — coach: all sessions shared with the active team. */
 router.get("/sessions", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
+  await ensureLegacyMembership(userId);
   const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!me?.teamId) {
     res.status(403).json({ error: "Not in a team" });
+    return;
+  }
+  // Verify current membership of the active team before exposing shared sessions.
+  const [membership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, me.teamId)),
+  );
+  if (!membership) {
+    res.status(403).json({ error: "Not a member of active team" });
     return;
   }
   const teamSessions = await db
