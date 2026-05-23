@@ -266,31 +266,84 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
         </div>
       )}
 
-      {loading ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : crewRows.length === 0 ? (
-        <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
-          No team rows yet. Create one and invite your team-mates to compare your data side-by-side.
-        </CardContent></Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {crewRows.map(cr => (
-            <Card key={cr.id} className="cursor-pointer hover:border-primary/60 transition-colors"
-              onClick={() => setSelectedId(cr.id)}>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold truncate">{cr.name}</CardTitle>
-                <CardDescription className="text-xs">
-                  {cr.rowDate || new Date(cr.createdAt).toLocaleDateString()} · {cr.boatClass || "boat"}
-                  {cr.createdBy === myUserId && " · organizer"}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="pt-0 text-xs text-muted-foreground">
-                Click to view comparison →
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+      {/* ── Section 1: Your teams & team-mates ─────────────────────────────── */}
+      {teamInfo && (
+        <section className="space-y-2">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-1.5">
+              <Users className="h-4 w-4 text-primary" /> Your teams &amp; team-mates
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Roster of teams you belong to. Team-mates here are the candidates you can pull into any team row.
+            </p>
+          </div>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-semibold">{teamInfo.team.name}</CardTitle>
+              <CardDescription className="text-xs">
+                {teamInfo.members.length} member{teamInfo.members.length !== 1 ? "s" : ""}
+                {" · invite code "}<code className="bg-muted px-1 rounded">{teamInfo.team.inviteCode}</code>
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <div className="flex flex-wrap gap-1.5">
+                {teamInfo.members.map(m => {
+                  const isMe = m.clerkUserId === myUserId;
+                  return (
+                    <span key={m.clerkUserId}
+                      className={`px-2 py-1 rounded-md text-xs border ${
+                        isMe
+                          ? "bg-primary/10 border-primary/40 text-primary font-semibold"
+                          : "bg-background border-border text-foreground"
+                      }`}>
+                      {m.displayName || m.clerkUserId.slice(0, 8)}
+                      {m.role === "coach" && <span className="ml-1 text-[10px] opacity-70">coach</span>}
+                      {isMe && <span className="ml-1 text-[10px] opacity-70">you</span>}
+                    </span>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </section>
       )}
+
+      {/* ── Section 2: Team rows — assign members to a specific row ────────── */}
+      <section className="space-y-2">
+        <div>
+          <h3 className="text-sm font-semibold flex items-center gap-1.5">
+            <Activity className="h-4 w-4 text-primary" /> Team rows
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            Each team row is a single outing. Open one to add or remove the members who actually rowed that piece.
+          </p>
+        </div>
+        {loading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : crewRows.length === 0 ? (
+          <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
+            No team rows yet. Create one and invite your team-mates to compare your data side-by-side.
+          </CardContent></Card>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {crewRows.map(cr => (
+              <Card key={cr.id} className="cursor-pointer hover:border-primary/60 transition-colors"
+                onClick={() => setSelectedId(cr.id)}>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold truncate">{cr.name}</CardTitle>
+                  <CardDescription className="text-xs">
+                    {cr.rowDate || new Date(cr.createdAt).toLocaleDateString()} · {cr.boatClass || "boat"}
+                    {cr.createdBy === myUserId && " · organizer"}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="pt-0 text-xs text-muted-foreground">
+                  Click to view comparison &amp; manage members →
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+      </section>
 
       {showCreate && teamInfo && (
         <CreateCrewRowModal
