@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Loader2, Users as UsersIcon, Activity, Database, RefreshCw, Server, Sigma, Sparkles, Waves, NotebookPen, CheckCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getAdminStats, getAdminNotes, saveAdminNotes, type AdminStats } from "@/lib/api";
+import AdminAIChat from "@/components/AdminAIChat";
 
 const APP_VERSION = "1.0.0";
 
@@ -234,6 +235,9 @@ export default function AdminPanel() {
           <li>Mobile (Expo) artifact has pre-existing typecheck errors unrelated to the web app.</li>
         </ul>
       </Section>
+
+      {/* Floating AI assistant — only mounted on the admin tab, so it's already creator-gated. */}
+      <AdminAIChat />
     </div>
   );
 }
