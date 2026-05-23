@@ -1270,6 +1270,11 @@ export default function Analyzer() {
 
     let avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
     let strokeCountOverride = strokes.length;
+    // Explicit flag: set ONLY when an NK/FIT override actually executes.
+    // The downstream oar-cycle override gates on this. Don't reuse
+    // "strokeCountOverride !== strokes.length" as a sentinel — NK can
+    // legitimately return the same count as the accelerometer detector.
+    let deviceOverrideApplied = false;
     // Device-truth override: when NK SpeedCoach data is attached, prefer its
     // per-stroke totals / avg SPM over accelerometer peak detection. The NK
     // unit measures stroke count + cadence directly off the rower's catch, so
@@ -1279,7 +1284,7 @@ export default function Analyzer() {
       // never the requested ones, which can differ if the safety check
       // rejected an over-aggressive trim.
       const ov = nkOverrideStats(activeSession.nkMeta, trimResult.appliedT0, trimResult.appliedT1);
-      if (ov) { avgStrokeRate = ov.avgSpm; strokeCountOverride = ov.strokeCount; }
+      if (ov) { avgStrokeRate = ov.avgSpm; strokeCountOverride = ov.strokeCount; deviceOverrideApplied = true; }
     } else if (activeSession?.fitMeta?.avgCadence && activeSession.fitMeta.avgCadence > 0) {
       // FIT cadence as a softer prior — blend with accel estimate to reduce
       // under/over-count from missed/extra peaks.
@@ -1288,6 +1293,7 @@ export default function Analyzer() {
       const dur = data[data.length - 1]?.time ?? 0;
       avgStrokeRate = blended;
       strokeCountOverride = dur > 0 ? Math.round((blended / 60) * dur) : strokes.length;
+      deviceOverrideApplied = true;
     }
 
     // ── Catch / Finish angle estimation (gravity-projection method) ──────────
@@ -1425,6 +1431,44 @@ export default function Analyzer() {
       const s2magStd  = stdOf(s2magVals, meanOf(s2magVals));
       const oarHeightValid = s2magStd > 0.5;
       const lpV = oarHeightValid ? lp(data.map(d => d[verticalKey])) : [];
+
+      // ── Independent oar-cycle stroke counter ─────────────────────────────
+      // The user's physical model: at the catch the handle reverses from
+      // sternward (recovery) to bowward (drive); at the finish it reverses
+      // back. Each catch→finish→catch sequence is exactly one stroke cycle,
+      // and a reversal is a local extremum of the swing-angle signal.
+      //
+      // The boat-peak stroke detector at line ~1244 misses strokes during
+      // light pressure (small s1mag bump) and false-fires on hard checks or
+      // rough water. When the oar sensor is live we have a much cleaner
+      // ground truth: count swing-angle finish-maxima with a prominence
+      // filter (must rise >=10° above the prior trough) and minimum
+      // separation MIN_STROKE_GAP. This becomes another tier in the override
+      // chain (NK device > FIT device > oar cycles > boat peaks).
+      let oarCycleCount = 0;
+      if (oarHeightValid) {
+        const PROMINENCE_DEG = 10;
+        const halfWin = Math.max(3, Math.round(sampleRate * MIN_STROKE_GAP * 0.5));
+        let lastMaxIdx = -halfWin * 2;
+        for (let i = halfWin; i < swingAngle.length - halfWin; i++) {
+          if (i - lastMaxIdx < halfWin * 2) continue;
+          const v = swingAngle[i];
+          let isMax = true;
+          let localMin = Infinity;
+          for (let k = i - halfWin; k <= i + halfWin; k++) {
+            if (k === i) continue;
+            if (swingAngle[k] > v) { isMax = false; break; }
+            if (swingAngle[k] < localMin) localMin = swingAngle[k];
+          }
+          if (isMax && (v - localMin) >= PROMINENCE_DEG) {
+            oarCycleCount++;
+            lastMaxIdx = i;
+          }
+        }
+      }
+      // Stash on the strokes array so the override step downstream (after
+      // the feather-rest extension) can read it without restructuring scope.
+      (strokes as unknown as { oarCycleCount?: number }).oarCycleCount = oarCycleCount;
 
       if (oarHeightValid) {
         // Baseline = strongest absolute g seen on the vertical axis (90th
@@ -1575,13 +1619,41 @@ export default function Analyzer() {
         const totalNonActive = nonActiveUnion.reduce((a, s) => a + (s.end - s.start), 0);
         totalActiveTime = Math.max(0, totalDuration - totalNonActive);
         // Only recompute the accel-derived avg rate if a device-truth override
-        // did NOT actually apply. Probe via strokeCountOverride: it's
-        // initialized to strokes.length and only mutates when NK/FIT supplied
-        // a real count. Presence of metadata alone isn't enough — the
-        // override path can early-return without applying.
-        if (strokeCountOverride === strokes.length) {
+        // did NOT actually apply.
+        if (!deviceOverrideApplied) {
           avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
         }
+      }
+    }
+
+    // ── Oar-cycle override: prefer reversal-count when boat detector likely
+    // miscounted ───────────────────────────────────────────────────────────
+    // Priority chain: NK device > FIT device > oar reversals > boat peaks.
+    // We only override when:
+    //  (a) no device-truth (NK/FIT) override actually executed (flag, not
+    //      sentinel — NK can legitimately produce the same count as the
+    //      accel detector, in which case it IS the truth), AND
+    //  (b) the oar sensor was live (oarCycleCount > 0), AND
+    //  (c) the disagreement is meaningful: BOTH >5% relative AND ≥3 strokes
+    //      absolute. Short sessions can cross 5% on a single noise stroke
+    //      either way — the absolute floor avoids flapping there.
+    //
+    // Caveat: per-stroke arrays (driveSec, recoverySec, force, sync) stay
+    // boat-peak-derived even when oar overrides the displayed count + rate.
+    // This matches the existing NK pattern and is acceptable: drive/recovery
+    // already come from swing-angle reversals inside each boat-detected
+    // stroke (i.e. they ARE oar-anchored timings), so the mismatch only
+    // affects HOW MANY strokes we average over, not the shape of each one.
+    const oarCycleCount = (strokes as unknown as { oarCycleCount?: number }).oarCycleCount ?? 0;
+    let strokeCountSource: "device" | "oar" | "boat" =
+      deviceOverrideApplied ? "device" : "boat";
+    if (!deviceOverrideApplied && oarCycleCount > 0) {
+      const delta = Math.abs(oarCycleCount - strokes.length);
+      const relative = delta / Math.max(strokes.length, 1);
+      if (delta >= 3 && relative > 0.05) {
+        strokeCountOverride = oarCycleCount;
+        avgStrokeRate = totalActiveTime > 0 ? oarCycleCount / (totalActiveTime / 60) : 0;
+        strokeCountSource = "oar";
       }
     }
 
@@ -1994,7 +2066,7 @@ export default function Analyzer() {
 
     return {
       duration: totalDuration, points: data.length, sampleRate,
-      strokeCount: strokeCountOverride, avgStrokeRate,
+      strokeCount: strokeCountOverride, avgStrokeRate, strokeCountSource,
       symmetryScore: correlation * 100,
       peakAcceleration: Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag))),
       strokes, spmData, bucketSpm,
@@ -4354,7 +4426,10 @@ export default function Analyzer() {
             { label: "Active",   value: formatDuration(stats.totalActiveTime),       color: "text-[hsl(var(--chart-3))]" },
             { label: "Rest",     value: formatDuration(stats.totalRestTime),         color: "text-muted-foreground",
               sub: stats.totalDrillTime > 0 ? `+ ${formatDuration(stats.totalDrillTime)} drill` : `${stats.restSegments.length} segs` },
-            { label: "Strokes",  value: stats.strokeCount.toLocaleString(),          color: "text-primary" },
+            { label: "Strokes",  value: stats.strokeCount.toLocaleString(),          color: "text-primary",
+              sub: stats.strokeCountSource === "device" ? "from device"
+                 : stats.strokeCountSource === "oar"    ? "oar reversals"
+                 : undefined },
             { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary" },
             { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
           ].map(({ label, value, color, sub }) => (
