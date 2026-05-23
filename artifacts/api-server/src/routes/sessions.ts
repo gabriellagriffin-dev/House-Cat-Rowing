@@ -84,11 +84,11 @@ router.patch("/:id/team", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
   const id = req.params.id as string;
   const { teamId } = req.body as { teamId: string | null };
-  if (teamId !== null && typeof teamId !== "string") {
-    res.status(400).json({ error: "teamId must be a string or null" });
+  if (teamId !== null && (typeof teamId !== "string" || teamId.trim() === "")) {
+    res.status(400).json({ error: "teamId must be a non-empty string or null" });
     return;
   }
-  if (teamId) {
+  if (teamId !== null) {
     const [membership] = await db.select().from(teamMembersTable).where(
       and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
     );

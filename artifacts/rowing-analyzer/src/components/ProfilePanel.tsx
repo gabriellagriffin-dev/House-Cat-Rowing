@@ -70,18 +70,39 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
   });
   useEffect(() => { localStorage.setItem("heightUnit", heightUnit); }, [heightUnit]);
 
-  // profile.height is always stored in centimetres. Convert for the active unit.
-  const heightDisplay = profile?.height == null
-    ? ""
-    : heightUnit === "cm" ? String(Math.round(profile.height))
-    : heightUnit === "m"  ? (profile.height / 100).toFixed(2)
-    : (profile.height / 2.54).toFixed(1);          // in
+  // Convert stored cm → display string for the active unit.
+  function heightToDisplay(cm: number | null | undefined, unit: "cm" | "m" | "in"): string {
+    if (cm == null) return "";
+    return unit === "cm" ? String(Math.round(cm))
+      : unit === "m"   ? (cm / 100).toFixed(2)
+      :                  (cm / 2.54).toFixed(1);    // in
+  }
+
+  // Local draft string for the height input. We don't re-derive from profile.height
+  // on every keystroke — otherwise typing "68" in inches mode would snap to "6.0"
+  // after the first digit and then append "8" as ".08" → "6.1" (controlled-input bug).
+  // Instead the draft is the source of truth while editing; we only commit to
+  // profile.height when the draft parses to a finite number, and we reset the
+  // draft when the unit changes or the field loses focus.
+  const [heightDraft, setHeightDraft] = useState<string>("");
+  const [heightFocused, setHeightFocused] = useState(false);
+  useEffect(() => {
+    // Sync the draft from the canonical value whenever the unit flips or the
+    // profile loads, but only if the user isn't actively typing.
+    if (!heightFocused) setHeightDraft(heightToDisplay(profile?.height ?? null, heightUnit));
+  }, [profile?.height, heightUnit, heightFocused]);
+
   function setHeightFromInput(raw: string) {
-    if (raw === "") { upd({ height: null }); return; }
+    setHeightDraft(raw);
+    if (raw.trim() === "") { upd({ height: null }); return; }
+    // Allow trailing "." or "-" mid-typing without committing nonsense.
+    if (raw === "." || raw === "-" || raw.endsWith(".")) return;
     const v = Number(raw);
     if (!Number.isFinite(v)) return;
     const cm = heightUnit === "cm" ? v : heightUnit === "m" ? v * 100 : v * 2.54;
-    upd({ height: Math.round(cm * 10) / 10 });
+    // height_cm is an INTEGER column in Postgres — round to whole cm to avoid
+    // silent floor on save and round-tripping drift.
+    upd({ height: Math.round(cm) });
   }
 
   useEffect(() => {
@@ -233,8 +254,14 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams }:
                 min={0}
                 max={heightUnit === "cm" ? 250 : heightUnit === "m" ? 2.5 : 100}
                 step={heightUnit === "cm" ? 1 : heightUnit === "m" ? 0.01 : 0.1}
-                value={heightDisplay}
+                value={heightDraft}
                 onChange={e => setHeightFromInput(e.target.value)}
+                onFocus={() => setHeightFocused(true)}
+                onBlur={() => {
+                  setHeightFocused(false);
+                  // Reformat to the canonical representation when the user is done.
+                  setHeightDraft(heightToDisplay(profile?.height ?? null, heightUnit));
+                }}
                 className="flex-1 min-w-0 text-sm border rounded-lg px-3 py-1.5 bg-background"
                 placeholder="—" />
               <select

@@ -1339,7 +1339,7 @@ export default function Analyzer() {
   const saveSessionToAccount = useCallback(async (session: typeof sessions[number], visibility: "private" | "team" = "private") => {
     if (!isSignedIn) return;
     try {
-      await apiSaveSession({
+      const saved = await apiSaveSession({
         id: session.id,
         fileName: session.fileName,
         description: session.description,
@@ -1350,6 +1350,9 @@ export default function Analyzer() {
       });
       setSavedIds(prev => new Set([...prev, session.id]));
       setSessionVisibility(prev => new Map([...prev, [session.id, visibility]]));
+      // Keep the per-session team map in sync so the Past Workouts team selector
+      // appears immediately (without waiting for a full re-sync).
+      setSessionTeamMap(prev => new Map([...prev, [session.id, saved.teamId]]));
       toast({ title: "Saved to account", description: session.fileName });
     } catch (e: unknown) {
       toast({ title: "Save failed", description: e instanceof Error ? e.message : "Try again", variant: "destructive" });
