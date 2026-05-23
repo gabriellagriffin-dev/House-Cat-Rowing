@@ -2,6 +2,7 @@ import { useLocation } from "wouter";
 import {
   Activity, UploadCloud, FileSpreadsheet, Settings2, BarChart3,
   Users, Bluetooth, Watch, Clock, Share2, ShieldCheck, HelpCircle, ArrowRight,
+  Anchor, Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -183,6 +184,73 @@ export default function About() {
               </Card>
             );
           })}
+        </div>
+
+        {/* Sensor placement */}
+        <div className="mt-10">
+          <div className="flex items-center gap-2 mb-3">
+            <Wrench className="h-5 w-5 text-primary" />
+            <h2 className="text-xl font-bold text-foreground">Where to put the sensors</h2>
+          </div>
+          <p className="text-sm text-muted-foreground mb-4">
+            Sensor placement matters — both for clean data and to avoid the sensor getting bumped mid-stroke. Follow these rules and the analyzer's catch / finish / symmetry math will line up correctly.
+          </p>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            {/* Boat sensor */}
+            <Card>
+              <CardContent className="p-5">
+                <div className="flex items-center gap-2 mb-2">
+                  <Anchor className="h-4 w-4 text-primary" />
+                  <h3 className="font-semibold text-foreground">Boat sensor</h3>
+                </div>
+                <p className="text-sm text-muted-foreground leading-relaxed mb-3">
+                  Mount it in the <b>centre of your rigger</b> — the middle bar that runs across the boat, not on a pin or sax board. Centring it on the rigger keeps the boat / stroke-coach axis aligned with the boat's true fore-aft direction, which is what the rest-detection and stroke-rate code expects.
+                </p>
+                <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-5">
+                  <li>Flat, level surface — not tilted to one side.</li>
+                  <li>Confirm in the boat config that the seat number matches the rigger you mounted it on.</li>
+                  <li>One boat sensor per boat is enough.</li>
+                </ul>
+              </CardContent>
+            </Card>
+
+            {/* Sweep oar sensor */}
+            <Card>
+              <CardContent className="p-5">
+                <div className="flex items-center gap-2 mb-2">
+                  <Activity className="h-4 w-4 text-primary" />
+                  <h3 className="font-semibold text-foreground">Oar sensor — sweep</h3>
+                </div>
+                <p className="text-sm text-muted-foreground leading-relaxed mb-3">
+                  Place the sensor on the loom (shaft) <b>between your two hands, as close to the outside hand as you can</b> without it interfering with your grip. The outside hand stays still relative to the loom, so the sensor moves with the oar instead of with your inside hand's roll.
+                </p>
+                <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-5">
+                  <li>Sensor's long axis aligned with the oar shaft.</li>
+                  <li>Far enough inboard that the outside hand doesn't slap it on the recovery.</li>
+                  <li>Same side each session so the catch/finish angles stay comparable.</li>
+                </ul>
+              </CardContent>
+            </Card>
+
+            {/* Sculling oar sensors */}
+            <Card className="md:col-span-2">
+              <CardContent className="p-5">
+                <div className="flex items-center gap-2 mb-2">
+                  <Activity className="h-4 w-4 text-primary" />
+                  <h3 className="font-semibold text-foreground">Oar sensors — sculling</h3>
+                </div>
+                <p className="text-sm text-muted-foreground leading-relaxed mb-3">
+                  Attach the sensor directly to the <b>grip</b>, but place it <b>far enough away from your pinky that you won't bump it</b> mid-stroke. Mounting it on the grip (not the loom) gives the cleanest reading of what your hand is actually doing through the drive.
+                </p>
+                <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-5">
+                  <li>One sensor per oar — port and starboard. Make sure each is mapped to the correct side in your boat config so symmetry charts line up.</li>
+                  <li>Slide it inboard from the pinky end until your hand sits comfortably without contact.</li>
+                  <li>Both sensors should sit in roughly the same spot on each grip so port/starboard comparisons stay apples-to-apples.</li>
+                </ul>
+              </CardContent>
+            </Card>
+          </div>
         </div>
 
         {/* Tips */}
