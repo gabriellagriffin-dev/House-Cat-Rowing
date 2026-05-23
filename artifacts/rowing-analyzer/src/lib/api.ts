@@ -98,11 +98,26 @@ export interface ApiTeamSearchResult {
   name: string;
   memberCount: number;
   alreadyMember: boolean;
+  requestPending: boolean;
 }
 export const searchTeams = (q: string): Promise<ApiTeamSearchResult[]> =>
   apiFetch(`/teams/search?q=${encodeURIComponent(q)}`);
-export const joinTeamById = (teamId: string): Promise<{ ok: true; teamId: string }> =>
-  apiFetch(`/teams/${encodeURIComponent(teamId)}/join-by-id`, { method: "POST" });
+
+// ── Join requests (no invite code needed) ──────────────────────────────────
+export interface ApiMyJoinRequest { teamId: string; teamName: string; createdAt: string }
+export interface ApiTeamJoinRequest { userId: string; displayName: string; createdAt: string }
+export const requestJoinTeam = (teamId: string): Promise<{ status: "pending" | "already-member" }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/request-join`, { method: "POST" });
+export const cancelJoinRequest = (teamId: string): Promise<{ ok: true }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/request-join`, { method: "DELETE" });
+export const getMyJoinRequests = (): Promise<ApiMyJoinRequest[]> =>
+  apiFetch(`/teams/my-join-requests`);
+export const getTeamJoinRequests = (teamId: string): Promise<ApiTeamJoinRequest[]> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/join-requests`);
+export const approveJoinRequest = (teamId: string, userId: string): Promise<{ ok: true }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/join-requests/${encodeURIComponent(userId)}/approve`, { method: "POST" });
+export const denyJoinRequest = (teamId: string, userId: string): Promise<{ ok: true }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/join-requests/${encodeURIComponent(userId)}`, { method: "DELETE" });
 export const createTeam = (name: string): Promise<ApiTeam> =>
   apiFetch("/teams", { method: "POST", body: JSON.stringify({ name }) });
 export const joinTeam = (inviteCode: string): Promise<ApiTeam> =>

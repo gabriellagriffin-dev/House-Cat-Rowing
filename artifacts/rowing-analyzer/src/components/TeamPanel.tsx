@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useEffect } from "react";
-import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw, List, UserCircle2, ChevronDown, ChevronRight, Waves, Search, Loader2 } from "lucide-react";
+import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw, List, UserCircle2, ChevronDown, ChevronRight, Waves, Search, Loader2, Mail, X, Check, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import TeammateProfileDialog from "@/components/TeammateProfileDialog";
@@ -8,9 +8,11 @@ import {
   ApiTeamInfo, ApiSession, ApiTeamSummary,
   createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
   removeTeamMember, regenerateTeamInviteCode,
-  searchTeams, joinTeamById,
+  searchTeams,
   setMemberTeamRole, transferTeamOwnership,
-  type ApiTeamSearchResult,
+  requestJoinTeam, cancelJoinRequest, getMyJoinRequests,
+  getTeamJoinRequests, approveJoinRequest, denyJoinRequest,
+  type ApiTeamSearchResult, type ApiMyJoinRequest, type ApiTeamJoinRequest,
 } from "@/lib/api";
 
 interface TeamPanelProps {
@@ -37,6 +39,19 @@ export default function TeamPanel({
   const [searchResults, setSearchResults] = useState<ApiTeamSearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [myRequests, setMyRequests] = useState<ApiMyJoinRequest[]>([]);
+  const [pendingByTeam, setPendingByTeam] = useState<Record<string, ApiTeamJoinRequest[]>>({});
+  const [requestActing, setRequestActing] = useState<string | null>(null);  // "teamId:userId"
+
+  // Refresh my pending requests, and pending requests on every team I head-coach.
+  useEffect(() => {
+    let alive = true;
+    getMyJoinRequests().then(r => { if (alive) setMyRequests(r); }).catch(() => {});
+    const owned = allTeams.filter(t => t.team.createdBy === myUserId).map(t => t.team.id);
+    Promise.all(owned.map(id => getTeamJoinRequests(id).then(rows => [id, rows] as const).catch(() => [id, [] as ApiTeamJoinRequest[]] as const)))
+      .then(pairs => { if (alive) setPendingByTeam(Object.fromEntries(pairs)); });
+    return () => { alive = false; };
+  }, [allTeams, myUserId]);
 
   // Debounced team search
   useEffect(() => {
@@ -72,18 +87,77 @@ export default function TeamPanel({
     finally { setBusy(false); }
   }
 
-  async function handleJoinById(teamId: string) {
-    setJoiningId(teamId);
-    setError("");
+  async function refreshRequests() {
     try {
-      await joinTeamById(teamId);
-      onTeamChanged();
-      setSearch("");
-      setSearchResults(null);
+      const mine = await getMyJoinRequests();
+      setMyRequests(mine);
+    } catch { /* non-critical */ }
+    const owned = allTeams.filter(t => t.team.createdBy === myUserId).map(t => t.team.id);
+    const pairs = await Promise.all(owned.map(id =>
+      getTeamJoinRequests(id).then(rows => [id, rows] as const).catch(() => [id, [] as ApiTeamJoinRequest[]] as const)
+    ));
+    setPendingByTeam(Object.fromEntries(pairs));
+  }
+
+  async function handleRequestJoin(teamId: string) {
+    setJoiningId(teamId); setError("");
+    try {
+      const r = await requestJoinTeam(teamId);
+      if (r.status === "already-member") {
+        onTeamChanged();
+        setSearch(""); setSearchResults(null);
+      } else {
+        await refreshRequests();
+        // Re-run the search so the row flips to "Requested".
+        if (search.trim().length >= 2) {
+          searchTeams(search.trim()).then(setSearchResults).catch(() => {});
+        }
+      }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not join team");
+      setError(e instanceof Error ? e.message : "Could not send request");
     } finally {
       setJoiningId(null);
+    }
+  }
+
+  async function handleCancelRequest(teamId: string) {
+    setJoiningId(teamId); setError("");
+    try {
+      await cancelJoinRequest(teamId);
+      await refreshRequests();
+      if (search.trim().length >= 2) {
+        searchTeams(search.trim()).then(setSearchResults).catch(() => {});
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not cancel request");
+    } finally {
+      setJoiningId(null);
+    }
+  }
+
+  async function handleApproveRequest(teamId: string, targetUserId: string) {
+    setRequestActing(`${teamId}:${targetUserId}`); setError("");
+    try {
+      await approveJoinRequest(teamId, targetUserId);
+      await refreshRequests();
+      onTeamChanged();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not approve request");
+    } finally {
+      setRequestActing(null);
+    }
+  }
+
+  async function handleDenyRequest(teamId: string, targetUserId: string, label: string) {
+    if (!confirm(`Deny ${label}'s request to join? They can request again later.`)) return;
+    setRequestActing(`${teamId}:${targetUserId}`); setError("");
+    try {
+      await denyJoinRequest(teamId, targetUserId);
+      await refreshRequests();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not deny request");
+    } finally {
+      setRequestActing(null);
     }
   }
 
@@ -235,6 +309,42 @@ export default function TeamPanel({
                     </p>
                   )}
 
+                  {/* Pending join requests — head coach only */}
+                  {iOwn && (pendingByTeam[team.id]?.length ?? 0) > 0 && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2">
+                      <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 uppercase tracking-wide mb-1.5 flex items-center gap-1">
+                        <Mail className="h-3 w-3" /> Pending join requests ({pendingByTeam[team.id]!.length})
+                      </p>
+                      <ul className="space-y-1.5">
+                        {pendingByTeam[team.id]!.map(req => {
+                          const acting = requestActing === `${team.id}:${req.userId}`;
+                          return (
+                            <li key={req.userId} className="flex items-center gap-2 text-sm bg-background border rounded-md px-2.5 py-1.5">
+                              <button
+                                className="flex-1 min-w-0 text-left hover:underline truncate"
+                                onClick={() => setViewingUserId(req.userId)}
+                                title="View profile">
+                                <span className="font-medium">{req.displayName || "Unnamed rower"}</span>
+                              </button>
+                              <Button size="sm" variant="outline"
+                                onClick={() => handleApproveRequest(team.id, req.userId)}
+                                disabled={acting || busy}
+                                className="h-7 px-2 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/10">
+                                {acting ? <Loader2 className="h-3 w-3 animate-spin" /> : <><Check className="h-3 w-3 mr-1" /> Approve</>}
+                              </Button>
+                              <Button size="sm" variant="ghost"
+                                onClick={() => handleDenyRequest(team.id, req.userId, req.displayName || "this rower")}
+                                disabled={acting || busy}
+                                className="h-7 px-2 text-muted-foreground hover:text-red-500">
+                                <X className="h-3 w-3 mr-1" /> Deny
+                              </Button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
                   {/* Members */}
                   <div>
                     <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Members</p>
@@ -367,7 +477,7 @@ export default function TeamPanel({
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex items-center gap-1.5"><Search className="h-4 w-4 text-primary" /> Search for a team</CardTitle>
-          <CardDescription className="text-xs">Find any team by name and join it directly — no invite code needed.</CardDescription>
+          <CardDescription className="text-xs">Find any team by name and ask its head coach to let you in — no invite code needed.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="relative">
@@ -395,11 +505,25 @@ export default function TeamPanel({
                       <span className="text-[11px] px-2 py-1 rounded-md bg-muted text-muted-foreground font-medium inline-flex items-center gap-1">
                         <CheckCircle2 className="h-3 w-3" /> Joined
                       </span>
+                    ) : r.requestPending ? (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] px-2 py-1 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40 font-medium inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" /> Requested
+                        </span>
+                        <Button size="sm" variant="ghost"
+                          onClick={() => handleCancelRequest(r.id)}
+                          disabled={joiningId === r.id || busy}
+                          title="Cancel my request">
+                          {joiningId === r.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                        </Button>
+                      </div>
                     ) : (
                       <Button size="sm" variant="outline"
-                        onClick={() => handleJoinById(r.id)}
+                        onClick={() => handleRequestJoin(r.id)}
                         disabled={joiningId === r.id || busy}>
-                        {joiningId === r.id ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" /> Joining…</> : "Join"}
+                        {joiningId === r.id
+                          ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" /> Requesting…</>
+                          : <><Mail className="h-3 w-3 mr-1" /> Request to join</>}
                       </Button>
                     )}
                   </li>
@@ -409,6 +533,38 @@ export default function TeamPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* My pending join requests */}
+      {myRequests.length > 0 && (
+        <Card className="border-amber-500/40">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-1.5">
+              <Clock className="h-4 w-4 text-amber-500" /> Your pending join requests ({myRequests.length})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Waiting for the head coach to approve. You can cancel any request before it's reviewed.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="space-y-1.5">
+              {myRequests.map(r => (
+                <li key={r.teamId} className="flex items-center gap-2 text-sm border rounded-lg bg-background px-3 py-1.5">
+                  <span className="flex-1 truncate font-medium">{r.teamName}</span>
+                  <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                    Sent {new Date(r.createdAt).toLocaleDateString()}
+                  </span>
+                  <Button size="sm" variant="ghost"
+                    onClick={() => handleCancelRequest(r.teamId)}
+                    disabled={joiningId === r.teamId || busy}
+                    className="h-7 px-2 text-muted-foreground hover:text-red-500">
+                    {joiningId === r.teamId ? <Loader2 className="h-3 w-3 animate-spin" /> : <><X className="h-3 w-3 mr-1" /> Cancel</>}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
 
       {error && <p className="text-xs text-red-500">{error}</p>}
 

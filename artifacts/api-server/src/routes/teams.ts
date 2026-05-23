@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { eq, and, inArray } from "drizzle-orm";
-import { db, teamsTable, teamMembersTable, usersTable, sessionsTable, type User } from "@workspace/db";
+import { eq, and, inArray, asc } from "drizzle-orm";
+import { db, teamsTable, teamMembersTable, teamJoinRequestsTable, usersTable, sessionsTable, type User } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
@@ -73,6 +73,10 @@ router.post("/join", requireAuth, async (req, res) => {
   }
   // New members join as athletes by default; head coach can promote to "coach".
   await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "athlete" }).onConflictDoNothing();
+  // If they had a pending request for this team, clear it — they're now a member.
+  await db.delete(teamJoinRequestsTable).where(
+    and(eq(teamJoinRequestsTable.userId, userId), eq(teamJoinRequestsTable.teamId, team.id)),
+  );
   const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!me?.teamId) {
     await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
@@ -225,16 +229,27 @@ router.get("/search", requireAuth, async (req, res) => {
     countByTeam.set(m.teamId, (countByTeam.get(m.teamId) ?? 0) + 1);
     if (m.userId === userId) isMember.add(m.teamId);
   }
+  // Also flag teams the caller has already requested to join (pending head-coach approval).
+  const myRequests = await db
+    .select({ teamId: teamJoinRequestsTable.teamId })
+    .from(teamJoinRequestsTable)
+    .where(and(eq(teamJoinRequestsTable.userId, userId), inArray(teamJoinRequestsTable.teamId, teamIds)));
+  const requestPending = new Set(myRequests.map(r => r.teamId));
   res.json(matches.map(t => ({
     id: t.id,
     name: t.name,
     memberCount: countByTeam.get(t.id) ?? 0,
     alreadyMember: isMember.has(t.id),
+    requestPending: requestPending.has(t.id),
   })));
 });
 
-/** POST /api/teams/:id/join-by-id — join a team you discovered via search (no invite code needed). */
-router.post("/:id/join-by-id", requireAuth, async (req, res) => {
+/**
+ * POST /api/teams/:id/request-join — ask the head coach to let you in.
+ * Used when a user finds a team by name (search) but doesn't have an invite code.
+ * Idempotent: returns `{ status: "already-member" | "pending" }`.
+ */
+router.post("/:id/request-join", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
   const teamId = req.params.id as string;
   const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
@@ -242,12 +257,126 @@ router.post("/:id/join-by-id", requireAuth, async (req, res) => {
     res.status(404).json({ error: "Team not found" });
     return;
   }
-  await db.insert(teamMembersTable).values({ teamId: team.id, userId, role: "athlete" }).onConflictDoNothing();
-  const [me] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
-  if (!me?.teamId) {
-    await db.update(usersTable).set({ teamId: team.id }).where(eq(usersTable.clerkUserId, userId));
+  const [existingMembership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+  );
+  if (existingMembership) {
+    res.json({ status: "already-member" as const });
+    return;
   }
-  res.json({ ok: true, teamId: team.id });
+  await db
+    .insert(teamJoinRequestsTable)
+    .values({ teamId, userId })
+    .onConflictDoNothing();
+  res.json({ status: "pending" as const });
+});
+
+/** DELETE /api/teams/:id/request-join — cancel my own pending join request. */
+router.delete("/:id/request-join", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  await db.delete(teamJoinRequestsTable).where(
+    and(eq(teamJoinRequestsTable.userId, userId), eq(teamJoinRequestsTable.teamId, teamId)),
+  );
+  res.json({ ok: true });
+});
+
+/** GET /api/teams/my-join-requests — list teams I've asked to join (still pending). */
+router.get("/my-join-requests", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const rows = await db
+    .select({
+      teamId:    teamJoinRequestsTable.teamId,
+      createdAt: teamJoinRequestsTable.createdAt,
+      teamName:  teamsTable.name,
+    })
+    .from(teamJoinRequestsTable)
+    .innerJoin(teamsTable, eq(teamJoinRequestsTable.teamId, teamsTable.id))
+    .where(eq(teamJoinRequestsTable.userId, userId))
+    .orderBy(asc(teamJoinRequestsTable.createdAt));
+  res.json(rows);
+});
+
+/**
+ * GET /api/teams/:id/join-requests — head coach lists pending requests for their team.
+ * Returns each requester's display name + avatar so the coach can decide.
+ */
+router.get("/:id/join-requests", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the head coach can view join requests" });
+    return;
+  }
+  const rows = await db
+    .select({
+      userId:      teamJoinRequestsTable.userId,
+      createdAt:   teamJoinRequestsTable.createdAt,
+      displayName: usersTable.displayName,
+    })
+    .from(teamJoinRequestsTable)
+    .innerJoin(usersTable, eq(teamJoinRequestsTable.userId, usersTable.clerkUserId))
+    .where(eq(teamJoinRequestsTable.teamId, teamId))
+    .orderBy(asc(teamJoinRequestsTable.createdAt));
+  res.json(rows);
+});
+
+/** POST /api/teams/:id/join-requests/:userId/approve — head coach approves a pending request. */
+router.post("/:id/join-requests/:userId/approve", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const targetId = req.params.userId as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the head coach can approve join requests" });
+    return;
+  }
+  const [request] = await db.select().from(teamJoinRequestsTable).where(
+    and(eq(teamJoinRequestsTable.teamId, teamId), eq(teamJoinRequestsTable.userId, targetId)),
+  );
+  if (!request) {
+    res.status(404).json({ error: "No pending request from that user" });
+    return;
+  }
+  await db.insert(teamMembersTable).values({ teamId, userId: targetId, role: "athlete" }).onConflictDoNothing();
+  await db.delete(teamJoinRequestsTable).where(
+    and(eq(teamJoinRequestsTable.teamId, teamId), eq(teamJoinRequestsTable.userId, targetId)),
+  );
+  // If they didn't have an active team, make this one active.
+  const [target] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, targetId));
+  if (target && !target.teamId) {
+    await db.update(usersTable).set({ teamId }).where(eq(usersTable.clerkUserId, targetId));
+  }
+  res.json({ ok: true });
+});
+
+/** DELETE /api/teams/:id/join-requests/:userId — head coach denies (or removes) a pending request. */
+router.delete("/:id/join-requests/:userId", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const targetId = req.params.userId as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the head coach can deny join requests" });
+    return;
+  }
+  await db.delete(teamJoinRequestsTable).where(
+    and(eq(teamJoinRequestsTable.teamId, teamId), eq(teamJoinRequestsTable.userId, targetId)),
+  );
+  res.json({ ok: true });
 });
 
 /**

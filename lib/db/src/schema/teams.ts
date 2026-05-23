@@ -27,3 +27,17 @@ export const teamMembersTable = pgTable("team_members", {
 }, t => ({ pk: primaryKey({ columns: [t.teamId, t.userId] }) }));
 
 export type TeamMember = typeof teamMembersTable.$inferSelect;
+
+/**
+ * Pending join requests. Created when a user finds a team via search but
+ * doesn't have the invite code — the team's head coach must approve before
+ * the user becomes a real member. A row's presence means "pending"; approval
+ * deletes the row and inserts into team_members; denial just deletes the row.
+ */
+export const teamJoinRequestsTable = pgTable("team_join_requests", {
+  teamId:    text("team_id").notNull(),    // FK -> teams.id
+  userId:    text("user_id").notNull(),    // FK -> users.clerk_user_id
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => ({ pk: primaryKey({ columns: [t.teamId, t.userId] }) }));
+
+export type TeamJoinRequest = typeof teamJoinRequestsTable.$inferSelect;
