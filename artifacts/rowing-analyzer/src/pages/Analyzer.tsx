@@ -3107,6 +3107,7 @@ export default function Analyzer() {
                       myUserId={accountUser?.clerkUserId ?? ""}
                       onTeamChanged={syncAccount}
                       formatDuration={formatDuration}
+                      onJumpToSync={() => setTeamSubTab("rows")}
                     />
                   )}
 

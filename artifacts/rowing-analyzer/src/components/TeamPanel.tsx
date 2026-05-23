@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw } from "lucide-react";
+import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw, List, UserCircle2, ChevronDown, ChevronRight, Waves } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import TeammateProfileDialog from "@/components/TeammateProfileDialog";
@@ -17,10 +17,11 @@ interface TeamPanelProps {
   myUserId: string;
   onTeamChanged: () => void;
   formatDuration: (s: number) => string;
+  onJumpToSync?: () => void;
 }
 
 export default function TeamPanel({
-  teamInfo, allTeams, teamSessions, userRole, myUserId, onTeamChanged, formatDuration,
+  teamInfo, allTeams, teamSessions, userRole, myUserId, onTeamChanged, formatDuration, onJumpToSync,
 }: TeamPanelProps) {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -266,52 +267,218 @@ export default function TeamPanel({
 
       {error && <p className="text-xs text-red-500">{error}</p>}
 
-      {/* Team sessions (coach only, active team) */}
+      {/* Coach-only dashboard (active team) */}
       {isCoach && teamInfo && (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Shield className="h-4 w-4 text-purple-500" /> Shared sessions
-              <span className="text-xs font-normal text-muted-foreground">({teamInfo.team.name})</span>
-            </CardTitle>
-            <CardDescription>Sessions shared with your active team by all rowers.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {teamSessions.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-6 text-center">No shared sessions yet.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
-                      <th className="text-left py-2 pr-4 font-medium">Session</th>
-                      <th className="text-left py-2 px-3 font-medium">Rower</th>
-                      <th className="text-center py-2 px-3 font-medium">Duration</th>
-                      <th className="text-center py-2 px-3 font-medium">Strokes</th>
-                      <th className="text-right py-2 pl-3 font-medium">Rate</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {teamSessions.map(s => {
-                      const member = teamInfo.members.find(m => m.clerkUserId === s.userId);
-                      return (
-                        <tr key={s.id} className="border-b border-border/50">
-                          <td className="py-2.5 pr-4 font-medium truncate max-w-[160px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
-                          <td className="py-2.5 px-3 text-xs text-muted-foreground">{member?.displayName || "Unknown"}</td>
-                          <td className="text-center py-2.5 px-3 text-muted-foreground">{formatDuration(s.summary.duration)}</td>
-                          <td className="text-center py-2.5 px-3">{s.summary.strokeCount.toLocaleString()}</td>
-                          <td className="text-right py-2.5 pl-3 font-medium text-sky-600">{s.summary.avgRate.toFixed(1)} spm</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <CoachDashboard
+          teamInfo={teamInfo}
+          teamSessions={teamSessions}
+          formatDuration={formatDuration}
+          onJumpToSync={onJumpToSync}
+          onViewProfile={(uid) => setViewingUserId(uid)}
+        />
       )}
       {viewingUserId && <TeammateProfileDialog userId={viewingUserId} onClose={() => setViewingUserId(null)} />}
     </div>
+  );
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * CoachDashboard — visible only to coaches on their active team.
+ * Two views: a flat session list, and a per-rower breakdown that aggregates
+ * each rower's shared workouts.  Also surfaces a callout pointing to the
+ * crew-sync analysis (Team Rows sub-tab).
+ * ──────────────────────────────────────────────────────────────────────── */
+function CoachDashboard({
+  teamInfo, teamSessions, formatDuration, onJumpToSync, onViewProfile,
+}: {
+  teamInfo: ApiTeamInfo;
+  teamSessions: ApiSession[];
+  formatDuration: (s: number) => string;
+  onJumpToSync?: () => void;
+  onViewProfile: (userId: string) => void;
+}) {
+  const [view, setView] = useState<"list" | "byRower">("byRower");
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  function toggle(uid: string) {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid); else next.add(uid);
+      return next;
+    });
+  }
+
+  // Group by rower (only rowers, not coaches, get aggregated cards — but coaches who shared sessions still show up)
+  const byRower = new Map<string, { displayName: string; role: string; sessions: ApiSession[] }>();
+  for (const m of teamInfo.members) {
+    byRower.set(m.clerkUserId, { displayName: m.displayName || "(unnamed)", role: m.role, sessions: [] });
+  }
+  for (const s of teamSessions) {
+    const entry = byRower.get(s.userId);
+    if (entry) entry.sessions.push(s);
+    else byRower.set(s.userId, { displayName: "Unknown", role: "rower", sessions: [s] });
+  }
+  // Sort: members with sessions first, by session count desc; then alpha
+  const rowerEntries = Array.from(byRower.entries())
+    .sort(([, a], [, b]) => {
+      if (b.sessions.length !== a.sessions.length) return b.sessions.length - a.sessions.length;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+  function agg(sessions: ApiSession[]) {
+    if (sessions.length === 0) return { count: 0, totalDur: 0, totalStrokes: 0, avgRate: null as number | null, latest: null as string | null };
+    let totalDur = 0, totalStrokes = 0, weightedRate = 0, latest = sessions[0]!.createdAt;
+    for (const s of sessions) {
+      totalDur += s.summary.duration;
+      totalStrokes += s.summary.strokeCount;
+      weightedRate += s.summary.avgRate * s.summary.duration;
+      if (s.createdAt > latest) latest = s.createdAt;
+    }
+    return {
+      count: sessions.length,
+      totalDur, totalStrokes,
+      avgRate: totalDur > 0 ? weightedRate / totalDur : null,
+      latest,
+    };
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Shield className="h-4 w-4 text-purple-500" /> Coach view
+              <span className="text-xs font-normal text-muted-foreground">({teamInfo.team.name})</span>
+            </CardTitle>
+            <CardDescription>Workouts your rowers have shared with the team, and crew-sync analysis.</CardDescription>
+          </div>
+          <div className="inline-flex rounded-lg border bg-muted p-0.5 text-xs">
+            <button onClick={() => setView("byRower")}
+              className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${view === "byRower" ? "bg-background shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}>
+              <UserCircle2 className="h-3.5 w-3.5" /> By rower
+            </button>
+            <button onClick={() => setView("list")}
+              className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors ${view === "list" ? "bg-background shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}>
+              <List className="h-3.5 w-3.5" /> All sessions
+            </button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {/* Crew sync callout */}
+        <button
+          onClick={() => onJumpToSync?.()}
+          disabled={!onJumpToSync}
+          className="w-full text-left rounded-lg border border-sky-300/60 dark:border-sky-700/50 bg-sky-50/50 dark:bg-sky-900/10 px-3 py-2 flex items-center gap-3 hover:bg-sky-100/70 dark:hover:bg-sky-900/20 transition-colors disabled:opacity-60 disabled:cursor-default">
+          <Waves className="h-5 w-5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-semibold">See how well rowers sync when they rowed together</p>
+            <p className="text-[11px] text-muted-foreground">Crew rows pair team-mates' linked sessions and produce a 0–100 sync score across stroke rate, catch, finish and symmetry.</p>
+          </div>
+          {onJumpToSync && <ChevronRight className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />}
+        </button>
+
+        {teamSessions.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6 text-center">No shared workouts yet — rowers can share a session from the analyzer's "Share with team" toggle.</p>
+        ) : view === "list" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
+                  <th className="text-left py-2 pr-4 font-medium">Session</th>
+                  <th className="text-left py-2 px-3 font-medium">Rower</th>
+                  <th className="text-center py-2 px-3 font-medium">Duration</th>
+                  <th className="text-center py-2 px-3 font-medium">Strokes</th>
+                  <th className="text-right py-2 pl-3 font-medium">Rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...teamSessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(s => {
+                  const member = teamInfo.members.find(m => m.clerkUserId === s.userId);
+                  return (
+                    <tr key={s.id} className="border-b border-border/50">
+                      <td className="py-2.5 pr-4 font-medium truncate max-w-[160px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
+                      <td className="py-2.5 px-3 text-xs">
+                        <button onClick={() => onViewProfile(s.userId)} className="text-sky-600 hover:underline">
+                          {member?.displayName || "Unknown"}
+                        </button>
+                      </td>
+                      <td className="text-center py-2.5 px-3 text-muted-foreground">{formatDuration(s.summary.duration)}</td>
+                      <td className="text-center py-2.5 px-3">{s.summary.strokeCount.toLocaleString()}</td>
+                      <td className="text-right py-2.5 pl-3 font-medium text-sky-600">{s.summary.avgRate.toFixed(1)} spm</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {rowerEntries.map(([uid, info]) => {
+              const a = agg(info.sessions);
+              const isOpen = expanded.has(uid);
+              const hasNone = info.sessions.length === 0;
+              return (
+                <div key={uid} className="rounded-lg border bg-background">
+                  <button
+                    onClick={() => !hasNone && toggle(uid)}
+                    disabled={hasNone}
+                    className={`w-full px-3 py-2 flex items-center gap-3 ${hasNone ? "cursor-default opacity-70" : "hover:bg-muted/50"}`}>
+                    {hasNone
+                      ? <span className="w-4" />
+                      : isOpen ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+                    <div className="flex-1 min-w-0 text-left">
+                      <p className="text-sm font-semibold flex items-center gap-2">
+                        <span onClick={e => { e.stopPropagation(); onViewProfile(uid); }} className="hover:underline cursor-pointer text-sky-600">
+                          {info.displayName}
+                        </span>
+                        {info.role === "coach" && <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 border border-purple-500/30 uppercase tracking-wide">coach</span>}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {hasNone
+                          ? "No shared workouts"
+                          : `${a.count} workout${a.count !== 1 ? "s" : ""} · ${formatDuration(a.totalDur)} total · ${a.totalStrokes.toLocaleString()} strokes${a.avgRate !== null ? ` · ${a.avgRate.toFixed(1)} spm avg` : ""}`}
+                      </p>
+                    </div>
+                    {!hasNone && a.latest && (
+                      <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                        Last: {new Date(a.latest).toLocaleDateString()}
+                      </span>
+                    )}
+                  </button>
+                  {isOpen && !hasNone && (
+                    <div className="border-t bg-muted/30 px-3 py-2">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-muted-foreground uppercase tracking-wide">
+                            <th className="text-left py-1 pr-3 font-medium">Date</th>
+                            <th className="text-left py-1 pr-3 font-medium">Session</th>
+                            <th className="text-center py-1 px-2 font-medium">Duration</th>
+                            <th className="text-center py-1 px-2 font-medium">Strokes</th>
+                            <th className="text-right py-1 pl-2 font-medium">Rate</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...info.sessions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(s => (
+                            <tr key={s.id} className="border-t border-border/40">
+                              <td className="py-1.5 pr-3 text-muted-foreground whitespace-nowrap">{new Date(s.createdAt).toLocaleDateString()}</td>
+                              <td className="py-1.5 pr-3 truncate max-w-[180px]">{s.fileName.replace(/\.[^/.]+$/, "")}</td>
+                              <td className="text-center py-1.5 px-2 text-muted-foreground">{formatDuration(s.summary.duration)}</td>
+                              <td className="text-center py-1.5 px-2">{s.summary.strokeCount.toLocaleString()}</td>
+                              <td className="text-right py-1.5 pl-2 font-medium text-sky-600">{s.summary.avgRate.toFixed(1)} spm</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
