@@ -23,6 +23,7 @@ import { useUser } from "@clerk/react";
 import { useQueryClient } from "@tanstack/react-query";
 import UserMenu from "@/components/UserMenu";
 import TeamPanel from "@/components/TeamPanel";
+import CoachPanel from "@/components/CoachPanel";
 import CrewRowsPanel from "@/components/CrewRowsPanel";
 import LiveRowPanel from "@/components/LiveRowPanel";
 import AdminPanel from "@/components/AdminPanel";
@@ -542,7 +543,7 @@ export default function Analyzer() {
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
   const [uploadVisibility, setUploadVisibility] = useState<"private" | "team">("private");
-  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin" | "profile">("upload");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "coach" | "live" | "admin" | "profile">("upload");
   const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
@@ -3046,6 +3047,9 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Teams" },
+      ...(isSignedIn && accountUser && allTeams.some(t => t.team.createdBy === accountUser.clerkUserId)
+        ? [{ id: "coach" as const, label: "Coach" }]
+        : []),
       ...(isSignedIn ? [{ id: "profile" as const, label: "Profile" }] : []),
       ...(accountUser?.isCreator ? [{ id: "admin" as const, label: "Admin" }] : []),
     ];
@@ -3118,6 +3122,14 @@ export default function Analyzer() {
                   description: `Saved a JSON file with ${rec.packets.length.toLocaleString()} packets from ${rec.devices.length} device(s) over ${Math.round(rec.durationMs / 1000)}s. Decoding into a full session will land in a follow-up.`,
                 });
               }}
+            />
+          )}
+          {activeTab === "coach"    && isSignedIn && accountUser && (
+            <CoachPanel
+              myUserId={accountUser.clerkUserId}
+              allTeams={allTeams}
+              teamSessions={teamSessions}
+              formatDuration={formatDuration}
             />
           )}
           {activeTab === "trends"   && TrendsTab}

@@ -26,6 +26,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - `artifacts/rowing-analyzer/src/pages/Landing.tsx` — public landing page
 - `artifacts/rowing-analyzer/src/components/UserMenu.tsx` — user profile dropdown
 - `artifacts/rowing-analyzer/src/components/TeamPanel.tsx` — team create/join/view UI
+- `artifacts/rowing-analyzer/src/components/CoachPanel.tsx` — head-coach-only tab listing members of owned teams with their public profiles + shared-workout summary
 - `artifacts/rowing-analyzer/src/lib/api.ts` — typed API client helpers
 - `artifacts/rowing-analyzer/src/lib/boatConfigStorage.ts` — localStorage helpers for last-used boat config + named presets
 - `artifacts/rowing-analyzer/src/components/CrewRowsPanel.tsx` — crew row create/invite + comparison view (KPIs, overlay charts, sync score)
@@ -49,6 +50,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - Public landing page → Clerk sign-in/sign-up → /app (analyzer)
 - **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in. After upload the full analyzer dashboard opens directly (the old in-session "Workouts" list tab was removed — Past Workouts covers persisted sessions and avoids the duplicate UI)
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
+- **Coach tab** (visible only to users who created at least one team — i.e., are head coach of any team): expandable list of every member of each owned team, showing the **public** rower profile (`getPublicRowerProfile` strips height/weight/sex) plus per-member shared-workout count and total duration. Private fields are intentionally redacted by the server, not just hidden in the UI.
 - **Team tab**: single tab with a Members / Team Rows sub-toggle.
   - *Members* (TeamPanel): users can belong to multiple teams (`team_members` table; `users.teamId` is the **active team** used for session sharing and crew-row scoping). Panel lists every team you're on with its invite code + members, "Set active" toggle, and "Leave" button; Create + Join cards always available; a **Search** card lets users find any team by name and join directly (no invite code). The team creator is the **head coach** (one per team) and is the only person who can: change member roles (rower/coach), remove members, regenerate the invite code, or transfer the head-coach seat to another member. Transferring ownership demotes the previous head coach to a regular coach. A team can have many coaches and many rowers but only one head coach. Per-team role display in ProfilePanel is read-only — head-coach controls it. Coaches see all sessions shared with their active team.
   - *Team Rows* (CrewRowsPanel, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
