@@ -1173,11 +1173,16 @@ export default function Analyzer() {
     let deviceLabels: [string, string] = ["Sensor 1", "Sensor 2"];
     let fileName = "";
     if (excelParsedList.length > 0) {
-      primaryData = concatDataPoints(excelParsedList.map(e => e.data));
-      deviceLabels = excelParsedList[0].deviceLabels;
-      fileName = excelParsedList.length === 1
-        ? excelParsedList[0].fileName
-        : `${excelParsedList[0].fileName} + ${excelParsedList.length - 1} more`;
+      // Sort by filename so piece order is deterministic regardless of how
+      // the user dragged the files in (Excel has no embedded start time,
+      // so filename is our best chronology signal — e.g. piece1.xlsx,
+      // piece2.xlsx). Same heuristic NK uses below.
+      const sortedExcels = [...excelParsedList].sort((a, b) => a.fileName.localeCompare(b.fileName));
+      primaryData = concatDataPoints(sortedExcels.map(e => e.data));
+      deviceLabels = sortedExcels[0].deviceLabels;
+      fileName = sortedExcels.length === 1
+        ? sortedExcels[0].fileName
+        : `${sortedExcels[0].fileName} + ${sortedExcels.length - 1} more`;
     } else if (nkMeta) {
       // Build the raw-waveform stand-in from concatenated NK points.
       primaryData = nkMeta.points.map(p => ({
@@ -2034,6 +2039,75 @@ export default function Analyzer() {
       }
     }
 
+    // ── Steady-state stroke filter (gates ALL consistency CVs below) ──────
+    // Consistency metrics (rate CV, force CV, arc CV, pitch CV, feather CV)
+    // only make sense when the rower is settled into a rhythm. Drills,
+    // rest, rate ramps (warm-up build, sprint, taper) and one-off transition
+    // strokes naturally produce big stroke-to-stroke deltas that have
+    // nothing to do with technique. Including them makes a perfectly clean
+    // session look "variable" and washes out the signal we actually care
+    // about — does the rower hold a steady stroke when they're trying to?
+    //
+    // A stroke is "steady" iff:
+    //   1. its time is NOT inside any rest segment
+    //   2. its time is NOT inside any drill segment
+    //   3. its instantSpm is within ±2.5 spm of the rolling-5 median rate
+    //      around it (filters rate-change zones and transient outliers)
+    //   4. instantSpm is in a sane rowing range (10–50)
+    // If fewer than 5 strokes survive (e.g. the whole session was drills),
+    // we fall back to the full active set so the cards still render
+    // something rather than an empty "—".
+    const steadyStrokeSet = (() => {
+      if (strokes.length < 3) return new Set<number>(strokes.map(s => s.strokeNumber));
+      // Rolling 5-stroke median of instantSpm centered on each stroke.
+      const rollMedian = (i: number) => {
+        const lo = Math.max(0, i - 2), hi = Math.min(strokes.length - 1, i + 2);
+        const win = [];
+        for (let k = lo; k <= hi; k++) {
+          const v = strokes[k].instantSpm;
+          if (v > 0 && v < 60) win.push(v);
+        }
+        if (win.length === 0) return 0;
+        win.sort((a, b) => a - b);
+        return win[Math.floor(win.length / 2)];
+      };
+      const out = new Set<number>();
+      for (let i = 1; i < strokes.length; i++) {
+        const s = strokes[i];
+        if (s.instantSpm < 10 || s.instantSpm > 50) continue;
+        // Skip if inside rest.
+        if (restSegments.some(r => s.time >= r.start && s.time <= r.end)) continue;
+        // Skip if inside drill.
+        if (drillSegments.some(d => s.time >= d.start && s.time <= d.end)) continue;
+        // Skip if SPM deviates from local rhythm.
+        if (Math.abs(s.instantSpm - rollMedian(i)) > 2.5) continue;
+        out.add(s.strokeNumber);
+      }
+      // Fallback so we never render empty consistency cards — but stay
+      // honest: drop only the rate-stability gate (3) and keep the rest/
+      // drill exclusions, since lumping those back in would defeat the
+      // whole point of the filter. Only if THAT still yields nothing do
+      // we fall back to every active stroke as a last resort.
+      if (out.size < 5) {
+        for (let i = 1; i < strokes.length; i++) {
+          const s = strokes[i];
+          if (s.instantSpm < 10 || s.instantSpm > 50) continue;
+          if (restSegments.some(r => s.time >= r.start && s.time <= r.end)) continue;
+          if (drillSegments.some(d => s.time >= d.start && s.time <= d.end)) continue;
+          out.add(s.strokeNumber);
+        }
+      }
+      if (out.size < 5) {
+        for (const s of strokes) {
+          if (s.instantSpm > 0 && s.instantSpm < 60) out.add(s.strokeNumber);
+        }
+      }
+      return out;
+    })();
+    const isSteady = (s: Stroke) => steadyStrokeSet.has(s.strokeNumber);
+    const steadyStrokes = strokes.filter(isSteady);
+    const steadyStrokeCount = steadyStrokes.length;
+
     // ── Drive / recovery aggregates + feather consistency ──────────────────
     const driveStrokes = strokes.filter(s => s.driveSec > 0 && s.recoverySec > 0);
     let avgDriveSec    = driveStrokes.length > 0
@@ -2069,7 +2143,10 @@ export default function Analyzer() {
     // kicks in when the rower simply isn't feathering — exactly the regime
     // where the raw CV is meaningless anyway.
     const featherCVPct = (() => {
-      const vals = strokes.filter(s => s.featherDeg >= 0).map(s => s.featherDeg);
+      // Steady strokes only — drills (squared blades, pause drills) and rate
+      // ramps wreck stroke-to-stroke feather angle in ways that don't
+      // reflect the rower's technique under normal rowing.
+      const vals = steadyStrokes.filter(s => s.featherDeg >= 0).map(s => s.featherDeg);
       if (vals.length === 0) return 0;
       const m = meanOf(vals);
       const s = stdOf(vals, m);
@@ -2207,7 +2284,11 @@ export default function Analyzer() {
     const avgStrokeLength = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.strokeLength)) * 100) / 100 : 0;
     const arcCVPct = (() => {
-      const arcs = validAngleStrokes.map(s => s.arcDeg);
+      // Steady strokes only — drills (catch placement, square blades,
+      // pause-at-arms-away) deliberately change arc length; lumping them
+      // into "consistency" makes a clean session look noisy.
+      const arcs = validAngleStrokes.filter(isSteady).map(s => s.arcDeg);
+      if (arcs.length === 0) return 0;
       const m = meanOf(arcs); const s = stdOf(arcs, m);
       return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
     })();
@@ -2233,7 +2314,9 @@ export default function Analyzer() {
     // Stroke-to-stroke variability of catch height — high CV = inconsistent
     // handle height at the catch.
     const heightCVPct = (() => {
-      const vals = heightStrokes.map(s => s.catchHeightDeg);
+      // Steady strokes only — see steadyStrokes comment above.
+      const vals = heightStrokes.filter(isSteady).map(s => s.catchHeightDeg);
+      if (vals.length === 0) return 0;
       const m = meanOf(vals); const s = stdOf(vals, m);
       return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
     })();
@@ -2276,19 +2359,32 @@ export default function Analyzer() {
     const correlation = cDen===0 ? 0 : Math.max(0, Math.min(1, cNum/cDen));
 
     // ── Consistency & insight metrics ──
+    // CV (coefficient of variation) is computed over STEADY strokes only —
+    // strokes outside rest/drill windows whose SPM is within ±2.5 spm of
+    // the local rolling median. This isolates "is the rower holding a
+    // steady stroke?" from "is the rower deliberately changing what they're
+    // doing?" (drills, rate ramps, transitions). Means and totals still use
+    // the full active set so headline numbers aren't skewed.
     const activeSpmVals = strokes.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
-    const forceVals     = strokes.map(s => s.peakForce);
-    const symVals       = strokes.map(s => s.symmetry * 100);
+    const steadySpmVals   = steadyStrokes.map(s => s.instantSpm).filter(v => v > 0 && v < 60);
+    const steadyForceVals = steadyStrokes.map(s => s.peakForce);
+    const steadySymVals   = steadyStrokes.map(s => s.symmetry * 100);
+    const symVals         = strokes.map(s => s.symmetry * 100);
 
-    const spmMean  = meanOf(activeSpmVals);
-    const spmStd   = stdOf(activeSpmVals, spmMean);
+    const spmMean  = meanOf(steadySpmVals);
+    const spmStd   = stdOf(steadySpmVals, spmMean);
     const spmCV    = spmMean > 0 ? (spmStd / spmMean) * 100 : 0;
 
-    const forceMean = meanOf(forceVals);
-    const forceStd  = stdOf(forceVals, forceMean);
+    const forceMean = meanOf(steadyForceVals);
+    const forceStd  = stdOf(steadyForceVals, forceMean);
     const forceCV   = forceMean > 0 ? (forceStd / forceMean) * 100 : 0;
 
+    // Mean symmetry over ALL strokes (a headline number, not a CV) — drills
+    // affect symmetry too but the rower wants the honest session average.
     const avgSymmetry = meanOf(symVals);
+    // Force-mean for piece-level deltas downstream needs to be a session-wide
+    // mean, not the steady-only mean used for CV.
+    const sessionForceMean = meanOf(strokes.map(s => s.peakForce));
 
     // Force trend (fatigue): linear regression of peakForce over time
     const forceReg = linReg(strokes.map(s => [s.time, s.peakForce] as [number, number]));
@@ -2366,7 +2462,7 @@ export default function Analyzer() {
         const avgRate  = phSpm.length  > 0 ? meanOf(phSpm)   : 0;
         const avgForce = phForce.length > 0 ? meanOf(phForce) : 0;
         const avgSym   = phSym.length  > 0 ? meanOf(phSym)   : 0;
-        const forceVsSession = forceMean > 0 ? ((avgForce - forceMean) / forceMean) * 100 : 0;
+        const forceVsSession = sessionForceMean > 0 ? ((avgForce - sessionForceMean) / sessionForceMean) * 100 : 0;
         const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
         const durationMin = (win.end - win.start) / 60;
         return {
@@ -2429,8 +2525,8 @@ export default function Analyzer() {
       pct: activeSpmVals.length > 0 ? Math.round(g.strokes.length / activeSpmVals.length * 100) : 0,
       avgForce: g.strokes.length > 0 ? meanOf(g.strokes.map(s => s.peakForce)) : 0,
       avgSym:   g.strokes.length > 0 ? meanOf(g.strokes.map(s => s.symmetry * 100)) : 0,
-      forceVsSession: g.strokes.length > 0 && forceMean > 0
-        ? ((meanOf(g.strokes.map(s => s.peakForce)) - forceMean) / forceMean) * 100 : 0,
+      forceVsSession: g.strokes.length > 0 && sessionForceMean > 0
+        ? ((meanOf(g.strokes.map(s => s.peakForce)) - sessionForceMean) / sessionForceMean) * 100 : 0,
     }));
 
     // SPM distribution
@@ -2459,7 +2555,10 @@ export default function Analyzer() {
 
     // ── Auto-generated insights ──
     const insights = generateInsights({
-      spmCV, activeSpmCount: activeSpmVals.length, steadyPct,
+      // The CV-based insight now reports the steady-stroke count it was
+      // actually computed over — not the larger active count — so the
+      // "across N strokes" phrase matches the math.
+      spmCV, activeSpmCount: steadyStrokeCount, steadyPct,
       forceCV, forceTrendPct, avgSymmetry, symTrendPct,
       popupCount, popupStrokeCount,
     });
@@ -2491,7 +2590,8 @@ export default function Analyzer() {
       driveRecoveryFromDevice, catchAngleFromDevice,
       avgBoatSyncR, avgCatchImpact, avgRecoveryCV, boatSyncValid,
       oarHeightValid,
-      avgPeakForce: forceMean,
+      avgPeakForce: sessionForceMean,
+      steadyStrokeCount,
       inboardM: INBOARD_M,
     };
   }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm, boatConfig.oarSensorMode, boatConfig.oarSensors, boatConfig.seatNumber]);
@@ -4842,79 +4942,12 @@ export default function Analyzer() {
             ?? (distM > 0 && stats.strokeCount > 0 ? distM / stats.strokeCount : 0);
           const avgPer500 = stats.nkAvgPer500s
             ?? (nm.avgSplit500 && nm.avgSplit500 > 0 ? nm.avgSplit500 : 0);
+          // NK is now part of the unified workout view — its headline KPIs
+          // (distance, avg pace, distance/stroke, avg rate) are already in
+          // the main top KPI row, so we only render the per-stroke charts
+          // here. No section header, no badges, no duplicate KPI grid.
           return (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2 items-center">
-                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  NK SpeedCoach data
-                </span>
-                {nm.hasGps && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <MapPin className="h-3 w-3" /> GPS
-                  </span>
-                )}
-                {nm.hasHeartRate && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <HeartPulse className="h-3 w-3" /> Heart rate
-                  </span>
-                )}
-                {nm.hasPower && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <Gauge className="h-3 w-3" /> Power
-                  </span>
-                )}
-                {nm.hasCatchAngle && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    Oarlock
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {distM > 0 && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance</p>
-                      <p className="text-lg font-bold mt-1 text-primary tabular-nums">
-                        {distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`}
-                      </p>
-                      <p className="text-xs text-muted-foreground">from device</p>
-                    </CardContent>
-                  </Card>
-                )}
-                {avgPer500 > 0 && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Split</p>
-                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(avgPer500)}</p>
-                      {stats.nkAvgSpeedMs && stats.nkAvgSpeedMs > 0 && (
-                        <p className="text-xs text-muted-foreground">{stats.nkAvgSpeedMs.toFixed(2)} m/s</p>
-                      )}
-                    </CardContent>
-                  </Card>
-                )}
-                {distPerStroke > 0 && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance / Stroke</p>
-                      <p className="text-lg font-bold mt-1 text-primary tabular-nums">{distPerStroke.toFixed(1)} m</p>
-                      <p className="text-xs text-muted-foreground">Boat travel per stroke</p>
-                    </CardContent>
-                  </Card>
-                )}
-                {nm.avgSpm && nm.avgSpm > 0 && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Stroke Rate</p>
-                      <p className="text-lg font-bold mt-1 text-green-600 tabular-nums">
-                        {nm.avgSpm.toFixed(1)} <span className="text-xs font-normal text-muted-foreground">spm</span>
-                      </p>
-                      <p className="text-xs text-muted-foreground">{nm.totalStrokes ?? stats.strokeCount} strokes</p>
-                    </CardContent>
-                  </Card>
-                )}
-              </div>
-
               {pacePts.length > 1 && (
                 <Card>
                   <CardHeader className="pb-2 pt-4 px-5">
@@ -5134,6 +5167,13 @@ export default function Analyzer() {
           <p className="text-[11px] text-muted-foreground">
             <span className="font-semibold text-foreground">CV</span> = Coefficient of Variation (standard deviation ÷ mean, as %).
             Lower means more consistent stroke-to-stroke. Rate CV under 8% and Force CV under 15% are excellent.
+            {stats.steadyStrokeCount > 0 && stats.steadyStrokeCount < stats.strokeCount && (
+              <>
+                {" "}Evaluated over <span className="font-semibold text-foreground">{stats.steadyStrokeCount}</span> steady strokes
+                {" "}(of {stats.strokeCount} total) — drills, rest, and rate-change zones are excluded so the score reflects
+                rhythm-holding, not deliberate variation.
+              </>
+            )}
           </p>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             {[
