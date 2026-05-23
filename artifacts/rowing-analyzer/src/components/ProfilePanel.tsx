@@ -78,6 +78,25 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams, o
 
   const [draft, setDraft] = useState({ teamName: "", startYear: "", endYear: "", role: "rower", notes: "" });
   const [adding, setAdding] = useState(false);
+  const [heightUnit, setHeightUnit] = useState<"cm" | "m" | "in">(() => {
+    const saved = typeof window !== "undefined" ? localStorage.getItem("heightUnit") : null;
+    return saved === "m" || saved === "in" ? saved : "cm";
+  });
+  useEffect(() => { localStorage.setItem("heightUnit", heightUnit); }, [heightUnit]);
+
+  // profile.height is always stored in centimetres. Convert for the active unit.
+  const heightDisplay = profile?.height == null
+    ? ""
+    : heightUnit === "cm" ? String(Math.round(profile.height))
+    : heightUnit === "m"  ? (profile.height / 100).toFixed(2)
+    : (profile.height / 2.54).toFixed(1);          // in
+  function setHeightFromInput(raw: string) {
+    if (raw === "") { upd({ height: null }); return; }
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    const cm = heightUnit === "cm" ? v : heightUnit === "m" ? v * 100 : v * 2.54;
+    upd({ height: Math.round(cm * 10) / 10 });
+  }
 
   useEffect(() => {
     let alive = true;
@@ -209,11 +228,27 @@ export default function ProfilePanel({ accountUser, onAccountUpdate, allTeams, o
               {SEX_OPTIONS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
             </select>
           </Field>
-          <Field label="Height (cm)">
-            <input type="number" min={0} max={250}
-              value={profile.height ?? ""}
-              onChange={e => upd({ height: e.target.value ? Number(e.target.value) : null })}
-              className="w-full text-sm border rounded-lg px-3 py-1.5 bg-background" placeholder="—" />
+          <Field label={`Height (${heightUnit})`}>
+            <div className="flex gap-1.5">
+              <input
+                type="number"
+                min={0}
+                max={heightUnit === "cm" ? 250 : heightUnit === "m" ? 2.5 : 100}
+                step={heightUnit === "cm" ? 1 : heightUnit === "m" ? 0.01 : 0.1}
+                value={heightDisplay}
+                onChange={e => setHeightFromInput(e.target.value)}
+                className="flex-1 min-w-0 text-sm border rounded-lg px-3 py-1.5 bg-background"
+                placeholder="—" />
+              <select
+                value={heightUnit}
+                onChange={e => setHeightUnit(e.target.value as "cm" | "m" | "in")}
+                className="text-xs border rounded-lg px-1.5 bg-background"
+                aria-label="Height unit">
+                <option value="cm">cm</option>
+                <option value="m">m</option>
+                <option value="in">in</option>
+              </select>
+            </div>
           </Field>
           <Field label="Weight (kg)">
             <input type="number" min={0} max={250}
