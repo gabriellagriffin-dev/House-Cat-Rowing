@@ -24,6 +24,11 @@ import UserMenu from "@/components/UserMenu";
 import TeamPanel from "@/components/TeamPanel";
 import CrewRowsPanel from "@/components/CrewRowsPanel";
 import {
+  loadLastBoatConfig, saveLastBoatConfig,
+  listBoatPresets, saveBoatPreset, deleteBoatPreset, getBoatPreset, presetExists,
+  type BoatPreset,
+} from "@/lib/boatConfigStorage";
+import {
   getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
   setVisibility as apiSetVisibility, getMyTeam, getTeamSessions,
   type ApiUser, type ApiTeamInfo, type ApiSession,
@@ -352,7 +357,7 @@ type OarSide           = "port" | "starboard";
 type RiggerPosition    = "stern" | "bow";
 interface OarSensor { seat: number; side: OarSide; rigger?: RiggerPosition }
 
-interface BoatConfig {
+export interface BoatConfig {
   boatClass: BoatClass;
   seatNumber: number;         // 1 = stroke (stern), N = bow
   side: RowingSide;
@@ -520,7 +525,18 @@ export default function Analyzer() {
   const [isDragging, setIsDragging]           = useState(false);
   const [sessions, setSessions]               = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
+  const [boatConfig, setBoatConfig]           = useState<BoatConfig>(() => loadLastBoatConfig(DEFAULT_BOAT_CONFIG) ?? DEFAULT_BOAT_CONFIG);
+  const [boatPresets, setBoatPresets]         = useState<BoatPreset[]>(() => listBoatPresets());
+  const [newPresetName, setNewPresetName]     = useState("");
+  const [selectedPresetName, setSelectedPresetName] = useState("");
+  // Controlled disclosure for the advanced mounting section — initialised once from the
+  // hydrated config so subsequent rerenders never override the user's expand/collapse choice.
+  const [mountingOpen, setMountingOpen]       = useState<boolean>(() => {
+    const c = loadLastBoatConfig(DEFAULT_BOAT_CONFIG) ?? DEFAULT_BOAT_CONFIG;
+    return c.sensorForeAft !== "stern-rigger"
+      || c.sensorLateral !== "center-lat"
+      || (c.sensorSeat ?? 1) !== 1;
+  });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
   const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team" | "crew">("upload");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
@@ -1226,6 +1242,9 @@ export default function Analyzer() {
   }, [isSignedIn]);
 
   useEffect(() => { syncAccount(); }, [syncAccount]);
+
+  // Persist last-used boat config so the next upload is pre-filled.
+  useEffect(() => { saveLastBoatConfig(boatConfig); }, [boatConfig]);
   // Invalidate react-query cache when account user changes
   useEffect(() => { queryClient.invalidateQueries(); }, [accountUser?.clerkUserId, queryClient]);
 
@@ -1567,9 +1586,81 @@ export default function Analyzer() {
 
     // ── Shared sub-components ─────────────────────────────────────────────────
 
+    const handleLoadPreset = (name: string) => {
+      const p = getBoatPreset(name);
+      if (p) {
+        setBoatConfig(p.config);
+        setSelectedPresetName(name);
+        toast({ title: "Preset loaded", description: `"${name}" applied to boat setup.` });
+      }
+    };
+    const handleSavePreset = () => {
+      const name = newPresetName.trim();
+      if (!name) return;
+      if (presetExists(name)) {
+        const ok = window.confirm(`A preset named "${name}" already exists. Overwrite it?`);
+        if (!ok) return;
+      }
+      const updated = saveBoatPreset(name, boatConfig);
+      setBoatPresets(updated);
+      setSelectedPresetName(name);
+      setNewPresetName("");
+      toast({ title: "Preset saved", description: `"${name}" — load it any time from the dropdown.` });
+    };
+    const handleDeletePreset = () => {
+      if (!selectedPresetName) return;
+      const name = selectedPresetName;
+      const updated = deleteBoatPreset(name);
+      setBoatPresets(updated);
+      setSelectedPresetName("");
+      toast({ title: "Preset deleted", description: `"${name}" removed.` });
+    };
+
     const BoatConfigPanel = (
       <div className="bg-card border rounded-xl p-5 space-y-4">
         <p className="text-sm font-semibold text-foreground">Boat Setup</p>
+
+        {/* ── Presets — load / save named configs to skip re-entering details ── */}
+        <div className="bg-muted/30 border rounded-lg p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-xs font-medium text-foreground uppercase tracking-wide">Presets</p>
+            <p className="text-[11px] text-muted-foreground">Save this boat's setup once, then reuse with one click.</p>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <select
+              value={selectedPresetName}
+              onChange={e => { const v = e.target.value; if (v) handleLoadPreset(v); else setSelectedPresetName(""); }}
+              className="text-xs px-2 py-1.5 rounded border bg-background flex-1 min-w-[160px]">
+              <option value="">— Load a saved preset —</option>
+              {boatPresets.map(p => (
+                <option key={p.name} value={p.name}>{p.name}</option>
+              ))}
+            </select>
+            <button
+              onClick={handleDeletePreset}
+              disabled={!selectedPresetName}
+              title={selectedPresetName ? `Delete "${selectedPresetName}"` : "Select a preset first"}
+              className="text-xs px-2.5 py-1.5 rounded border bg-background hover:border-destructive/60 disabled:opacity-40 disabled:cursor-not-allowed">
+              Delete
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <input
+              type="text"
+              placeholder='Name this setup (e.g. "My 1x", "School 8+")'
+              value={newPresetName}
+              onChange={e => setNewPresetName(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); handleSavePreset(); } }}
+              className="text-xs px-2 py-1.5 rounded border bg-background flex-1 min-w-[160px]" />
+            <button
+              onClick={handleSavePreset}
+              disabled={!newPresetName.trim()}
+              className="text-xs px-2.5 py-1.5 rounded border bg-primary text-primary-foreground border-primary hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed">
+              Save current setup
+            </button>
+          </div>
+        </div>
+
         <div>
           <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wide">Boat class</p>
           <div className="flex flex-wrap gap-1.5">
@@ -1846,8 +1937,18 @@ export default function Analyzer() {
 
         {/* ── Boat accelerometer mounting position (only if Yes) ──────────── */}
         {(boatConfig.hasBoatAccelerometer ?? true) && (
-        <div className="border-t pt-4 space-y-4">
-          <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat accelerometer mounting position</p>
+        <details
+          className="border-t pt-4 group"
+          open={mountingOpen}
+          onToggle={e => setMountingOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary className="cursor-pointer list-none flex items-center justify-between gap-2 select-none">
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">
+              Boat accelerometer mounting position
+              <span className="ml-2 normal-case text-muted-foreground/70 font-normal">(advanced — click to expand)</span>
+            </p>
+            <span className="text-muted-foreground text-xs transition-transform group-open:rotate-180">▾</span>
+          </summary>
+          <div className="space-y-4 pt-3">
 
           {(() => {
             const riggerEnd: "bow-rigger" | "stern-rigger" =
@@ -1990,7 +2091,8 @@ export default function Analyzer() {
             Off-centre mounting introduces pitch/roll crosstalk into the surge axis; rigger mounts in particular pick up
             extra rotational motion from the oarlock. Recording the position lets the analyser flag affected data.
           </p>
-        </div>
+          </div>
+        </details>
         )}
 
         {/* ── 3. Oar accelerometers ────────────────────────────────────────── */}

@@ -27,6 +27,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - `artifacts/rowing-analyzer/src/components/UserMenu.tsx` — user profile dropdown
 - `artifacts/rowing-analyzer/src/components/TeamPanel.tsx` — team create/join/view UI
 - `artifacts/rowing-analyzer/src/lib/api.ts` — typed API client helpers
+- `artifacts/rowing-analyzer/src/lib/boatConfigStorage.ts` — localStorage helpers for last-used boat config + named presets
 - `artifacts/rowing-analyzer/src/components/CrewRowsPanel.tsx` — crew row create/invite + comparison view (KPIs, overlay charts, sync score)
 - `artifacts/rowing-analyzer/src/components/RowerProfileDialog.tsx` — rower profile modal (experience, side pref, team history)
 - `artifacts/api-server/src/routes/` — Express routes (users, rower-profile, teams, sessions, crew-rows, health)
