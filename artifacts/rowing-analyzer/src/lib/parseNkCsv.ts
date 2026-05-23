@@ -164,12 +164,20 @@ export function parseNkCsvText(text: string, fileName: string): NkImportResult {
 
   // Find the header row: the one that contains "Stroke Rate" AND "Elapsed Time".
   // Everything above is metadata; everything below is data.
+  //
+  // NK SpeedCoach Pro exports have THREE header rows matching that filter:
+  //   1) Session Summary    (one totals row beneath it)
+  //   2) Interval Summaries (one totals row per interval)
+  //   3) Per-Stroke Data    (one row per stroke — what we actually want)
+  // The per-stroke block is always last, so pick the LAST match. Picking the
+  // first match here used to grab the Session Summary header and silently
+  // throw away the entire per-stroke timeseries, leaving downstream code with
+  // a single "stroke" whose stats matched the file's session totals.
   let headerIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     const norm = normKey(lines[i]);
     if (norm.includes("strokerate") && norm.includes("elapsedtime")) {
       headerIdx = i;
-      break;
     }
   }
   if (headerIdx === -1) {
