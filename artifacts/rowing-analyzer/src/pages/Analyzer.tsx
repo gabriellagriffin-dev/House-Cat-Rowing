@@ -227,6 +227,27 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
   if (raw.length < 2) return [];
   const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
 
+  // ---- Layout 0: headerless interleaved (some sensor exports skip the header row) ----
+  // Heuristic: a header row that only has 1 non-empty cell BUT the first data row looks
+  // like [timestamp, deviceName, deviceId, ax, ay, az, ...]. We detect this and synthesise
+  // headers so the rest of the pipeline (layout 1) handles it normally.
+  const nonEmptyHeaderCount = headers.filter(h => h !== "").length;
+  const probe = raw[1] as unknown[] | undefined;
+  if (nonEmptyHeaderCount <= 1 && probe && probe.length >= 6) {
+    const c0 = probe[0];
+    const c1 = probe[1];
+    const c2 = probe[2];
+    const looksTimestamp = typeof c0 === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(c0);
+    const looksDeviceName = typeof c1 === "string" && c1.length > 0 && c1.length < 64;
+    const looksDeviceId = typeof c2 === "number" && Number.isInteger(c2) && c2 >= 1 && c2 <= 8;
+    const looksAccel = typeof probe[3] === "number" && typeof probe[4] === "number" && typeof probe[5] === "number";
+    if (looksTimestamp && looksDeviceName && looksDeviceId && looksAccel) {
+      const synthHeaders = ["time", "DeviceName", "DeviceId", "AccX", "AccY", "AccZ"];
+      while (synthHeaders.length < probe.length) synthHeaders.push(`col${synthHeaders.length}`);
+      return parseSheet([synthHeaders, ...raw.slice(1)]);
+    }
+  }
+
   // ---- Layout 1: interleaved (DeviceName column present) ----
   const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
   if (deviceColIdx !== -1) {
@@ -243,10 +264,16 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
     if (timeIdx === -1 || axIdx === -1) return [];
 
     const rows = raw.slice(1) as unknown[][];
-    // Separate by device — try "Boat"/"Oar", fall back to first two unique device names
-    const deviceNames = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
-    const dev1Name = deviceNames.find(n => /boat|stroke.?coach|speedcoach|\bNK\b/i.test(n)) ?? deviceNames[0] ?? "";
-    const dev2Name = deviceNames.find(n => /oar/i.test(n)) ?? deviceNames[1] ?? "";
+    // Separate by device — try "Boat"/"Oar" (or erg equivalents: seat=boat, handle=oar),
+    // fall back to first two unique device names. Always ensure dev2 != dev1.
+    const deviceNames = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))]
+      .filter(Boolean)
+      .filter(n => !/^devicename$/i.test(n));
+    const dev1Name = deviceNames.find(n => /boat|stroke.?coach|speedcoach|\bNK\b|seat/i.test(n))
+      ?? deviceNames[0] ?? "";
+    const dev2Name = deviceNames.find(n => n !== dev1Name && /oar|handle/i.test(n))
+      ?? deviceNames.find(n => n !== dev1Name)
+      ?? "";
 
     const dev1Rows = rows.filter(r => String(r[deviceColIdx]).trim() === dev1Name);
     const dev2Rows = rows.filter(r => String(r[deviceColIdx]).trim() === dev2Name);
@@ -624,13 +651,30 @@ export default function Analyzer() {
           const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 });
           if (raw.length < 2) { resolve(null); return; }
           const headers = (raw[0] as string[]).map(h => String(h ?? "").trim());
-          const deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+          let deviceColIdx = headers.findIndex(h => /devicename|device/i.test(h));
+          // Headerless interleaved fallback: when row 0 has no real headers but the data
+          // rows are [timestamp, deviceName, deviceId, ax, ay, az, ...], device names live
+          // in column 1 of the data block.
+          if (deviceColIdx === -1) {
+            const nonEmpty = headers.filter(h => h !== "").length;
+            const probe = raw[1] as unknown[] | undefined;
+            if (nonEmpty <= 1 && probe && typeof probe[0] === "string" && typeof probe[1] === "string" && typeof probe[2] === "number") {
+              deviceColIdx = 1;
+            }
+          }
           let detectedLabels: [string, string] = ["Sensor 1", "Sensor 2"];
           if (deviceColIdx !== -1) {
             const rows = raw.slice(1) as unknown[][];
-            const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))].filter(Boolean);
-            const d1 = names.find(n => /boat/i.test(n)) ?? names[0] ?? "Sensor 1";
-            const d2 = names.find(n => /oar/i.test(n))  ?? names[1] ?? "Sensor 2";
+            const names = [...new Set(rows.map(r => String(r[deviceColIdx] ?? "").trim()))]
+              .filter(Boolean)
+              .filter(n => !/^devicename$/i.test(n));
+            // s1 = "boat" channel (stable reference). On an erg the SEAT plays that role.
+            // s2 = "oar" channel (moving end). On an erg the HANDLE plays that role.
+            const d1 = names.find(n => /boat|stroke.?coach|speedcoach|\bNK\b|seat/i.test(n))
+              ?? names[0] ?? "Sensor 1";
+            const d2 = names.find(n => n !== d1 && /oar|handle/i.test(n))
+              ?? names.find(n => n !== d1)
+              ?? "Sensor 2";
             detectedLabels = [d1, d2];
           }
           const parsed = parseSheet(raw as unknown[][]);
