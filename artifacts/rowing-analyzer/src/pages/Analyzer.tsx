@@ -3032,6 +3032,59 @@ export default function Analyzer() {
           ))}
         </div>
 
+        {/* ── Workout Breakdown — time rowing / resting / drilling ── */}
+        {(() => {
+          const total  = Math.max(stats.duration, 1);
+          const active = Math.max(0, stats.totalActiveTime);
+          const rest   = Math.max(0, stats.totalRestTime);
+          const drill  = Math.max(0, stats.totalDrillTime);
+          const pct    = (v: number) => (v / total) * 100;
+          const rows = [
+            { key: "row",   label: "Rowing",  time: active, pctVal: pct(active), barClass: "bg-[hsl(var(--chart-3))]", dot: "bg-[hsl(var(--chart-3))]",
+              sub: `${stats.strokeCount.toLocaleString()} strokes · avg ${stats.avgStrokeRate.toFixed(1)} spm` },
+            { key: "rest", label: "Resting", time: rest,   pctVal: pct(rest),   barClass: "bg-muted-foreground/60", dot: "bg-muted-foreground",
+              sub: `${stats.restSegments.length} segment${stats.restSegments.length !== 1 ? "s" : ""} — boat stopped` },
+            { key: "drill",label: "Drills",  time: drill,  pctVal: pct(drill),  barClass: "bg-orange-400", dot: "bg-orange-400",
+              sub: `${stats.drillSegments.length} segment${stats.drillSegments.length !== 1 ? "s" : ""} — low-rate / light paddle` },
+          ];
+          return (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Workout Breakdown</CardTitle>
+                <CardDescription>
+                  Estimated time spent rowing, resting, and doing drills — based on boat motion and stroke rate.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {/* Stacked proportional bar */}
+                <div className="h-3 w-full rounded-full overflow-hidden bg-muted flex">
+                  {rows.filter(r => r.time > 0).map(r => (
+                    <div key={r.key} className={r.barClass} style={{ width: `${r.pctVal}%` }} title={`${r.label}: ${formatDuration(r.time)}`} />
+                  ))}
+                </div>
+                {/* Per-row breakdown */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {rows.map(r => (
+                    <div key={r.key} className="rounded-lg border border-border bg-card/40 p-3">
+                      <div className="flex items-center gap-2">
+                        <span className={`inline-block h-2.5 w-2.5 rounded-full ${r.dot}`} />
+                        <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{r.label}</p>
+                      </div>
+                      <p className="text-lg font-bold mt-1 leading-tight text-foreground">{formatDuration(r.time)}</p>
+                      <p className="text-xs text-muted-foreground">{r.pctVal.toFixed(0)}% of session</p>
+                      <p className="text-[11px] text-muted-foreground mt-1.5 leading-snug">{r.sub}</p>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Total session: <span className="font-medium text-foreground">{formatDuration(stats.duration)}</span>.
+                  Rowing = active stroking · Resting = boat stationary · Drills = sustained low-rate paddle.
+                </p>
+              </CardContent>
+            </Card>
+          );
+        })()}
+
         {/* ── Consistency Score Cards ── */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
