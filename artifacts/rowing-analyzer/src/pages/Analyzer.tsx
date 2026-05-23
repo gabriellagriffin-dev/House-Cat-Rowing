@@ -4002,18 +4002,20 @@ export default function Analyzer() {
           <p className="text-muted-foreground text-sm">Set up your boat configuration, then upload an accelerometer file.</p>
         </div>
         {BoatConfigPanel}
-        {/* AI practice scribe — collects free-form context via short chat,
-            extracts a structured plan, and writes it into the workout
-            description so it travels with every uploaded session. */}
-        {isSignedIn && (
-          <WorkoutCoachChat
-            currentDescription={workoutDescription}
-            onApplyPlan={(text) => {
-              setWorkoutDescription(text);
-              toast({ title: "Added to workout description", description: "The captured plan will be saved with each upload." });
-            }}
-          />
-        )}
+        {/* AI practice scribe — available to every visitor (signed-in or not)
+            so anyone can sketch out today's row before uploading. The chat
+            never touches admin data; it just streams Gemini responses and
+            extracts a structured plan that flows into the workout-description
+            field. For signed-in users that field is persisted with each
+            uploaded session; for anonymous users it's a local convenience. */}
+        <WorkoutCoachChat
+          currentDescription={workoutDescription}
+          onApplyPlan={(text) => {
+            setWorkoutDescription(text);
+            toast({ title: "Added to workout description", description: isSignedIn ? "The captured plan will be saved with each upload." : "Sign in to persist it with your uploads." });
+          }}
+        />
+
         {/* Workout description */}
         <div className="bg-card border rounded-xl p-5 space-y-2">
           <label className="text-sm font-semibold text-foreground" htmlFor="workout-desc">

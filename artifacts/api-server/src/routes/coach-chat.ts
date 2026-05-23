@@ -1,10 +1,11 @@
 import { Router } from "express";
 import { ai } from "@workspace/integrations-gemini-ai";
-import { requireAuth } from "../middlewares/requireAuth";
 
+// Practice scribe chat — available to all users (signed in or not). The
+// assistant only sees the messages sent in this conversation; it does not
+// touch user records, sessions, or any admin-only data, so anonymous access
+// is safe.
 const router = Router();
-
-router.use(requireAuth);
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
