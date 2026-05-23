@@ -112,6 +112,41 @@ export const deleteCrewRow = (id: string): Promise<void> =>
 export const removeCrewMember = (id: string, memberUserId: string): Promise<void> =>
   apiFetch(`/crew-rows/${id}/members/${memberUserId}`, { method: "DELETE" });
 
+// Rower profile
+export interface ApiRowerProfile {
+  userId: string;
+  sweepExperience: string;
+  scullExperience: string;
+  sidePreference: string;
+  yearsRowing: number | null;
+  height: number | null;
+  weight: number | null;
+  bio: string;
+  updatedAt: string;
+}
+export interface ApiRowerTeamHistory {
+  id: string;
+  userId: string;
+  teamName: string;
+  startYear: number | null;
+  endYear: number | null;
+  role: string;
+  notes: string;
+  createdAt: string;
+}
+export interface ApiRowerProfileBundle {
+  profile: ApiRowerProfile;
+  history: ApiRowerTeamHistory[];
+}
+export const getRowerProfile = (): Promise<ApiRowerProfileBundle> =>
+  apiFetch("/users/me/rower-profile");
+export const updateRowerProfile = (b: Partial<Omit<ApiRowerProfile, "userId" | "updatedAt">>): Promise<ApiRowerProfile> =>
+  apiFetch("/users/me/rower-profile", { method: "PUT", body: JSON.stringify(b) });
+export const addRowerTeamHistory = (b: { teamName: string; startYear?: number | null; endYear?: number | null; role?: string; notes?: string }): Promise<ApiRowerTeamHistory> =>
+  apiFetch("/users/me/rower-profile/teams", { method: "POST", body: JSON.stringify(b) });
+export const removeRowerTeamHistory = (id: string): Promise<void> =>
+  apiFetch(`/users/me/rower-profile/teams/${id}`, { method: "DELETE" });
+
 // Sessions
 export const listSessions = (): Promise<ApiSession[]> => apiFetch("/sessions");
 export const saveSession = (s: {

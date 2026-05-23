@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from "react";
 import { useUser, useClerk } from "@clerk/react";
-import { User, LogOut, ChevronDown, Users, Pencil, CheckCircle } from "lucide-react";
+import { User, LogOut, ChevronDown, Users, Pencil, CheckCircle, ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { updateMe } from "@/lib/api";
+import RowerProfileDialog from "./RowerProfileDialog";
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -20,6 +21,7 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
   const [draftName, setDraftName] = useState(displayName);
   const [draftRole, setDraftRole] = useState(role);
   const [saving, setSaving] = useState(false);
+  const [showRowerProfile, setShowRowerProfile] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setDraftName(displayName); setDraftRole(role); }, [displayName, role]);
@@ -80,8 +82,17 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
                 className="w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg hover:bg-muted/60 transition-colors text-foreground"
               >
                 <Pencil className="h-4 w-4 text-muted-foreground" />
-                Edit profile
+                Edit name & role
               </button>
+              {role !== "coach" && (
+                <button
+                  onClick={() => { setOpen(false); setShowRowerProfile(true); }}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg hover:bg-muted/60 transition-colors text-foreground"
+                >
+                  <ClipboardList className="h-4 w-4 text-muted-foreground" />
+                  Rower profile
+                </button>
+              )}
               <button
                 onClick={() => { setOpen(false); signOut({ redirectUrl: basePath || "/" }); }}
                 className="w-full flex items-center gap-2 px-3 py-2 text-sm rounded-lg hover:bg-muted/60 transition-colors text-foreground"
@@ -131,6 +142,7 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
           )}
         </div>
       )}
+      {showRowerProfile && <RowerProfileDialog onClose={() => setShowRowerProfile(false)} />}
     </div>
   );
 }
