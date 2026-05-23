@@ -35,7 +35,7 @@ import {
 } from "@/lib/boatConfigStorage";
 import {
   getMe, listSessions, saveSession as apiSaveSession, deleteSession as apiDeleteSession,
-  setVisibility as apiSetVisibility, getMyTeam, getAllMyTeams, getTeamSessions, updateMe,
+  setVisibility as apiSetVisibility, setSessionTeam as apiSetSessionTeam, getMyTeam, getAllMyTeams, getTeamSessions, updateMe,
   type ApiUser, type ApiTeamInfo, type ApiTeamSummary, type ApiSession,
 } from "@/lib/api";
 
@@ -561,6 +561,9 @@ export default function Analyzer() {
   const [accountUser, setAccountUser]         = useState<ApiUser | null>(null);
   const [savedIds, setSavedIds]               = useState<Set<string>>(new Set());
   const [sessionVisibility, setSessionVisibility] = useState<Map<string, "private" | "team">>(new Map());
+  // Tracks which team each saved session is scoped to (null = no team). Lets multi-team
+  // users re-assign a past workout to a different team without re-uploading.
+  const [sessionTeamMap, setSessionTeamMap] = useState<Map<string, string | null>>(new Map());
   const [teamInfo, setTeamInfo]               = useState<ApiTeamInfo | null>(null);
   const [allTeams, setAllTeams]               = useState<ApiTeamSummary[]>([]);
   const [teamSessions, setTeamSessions]       = useState<ApiSession[]>([]);
@@ -1285,6 +1288,7 @@ export default function Analyzer() {
       setAccountUser(me);
       setSavedIds(new Set(saved.map(s => s.id)));
       setSessionVisibility(new Map(saved.map(s => [s.id, s.visibility as "private" | "team"])));
+      setSessionTeamMap(new Map(saved.map(s => [s.id, s.teamId])));
       setTeamInfo(team);
       setAllTeams(teams);
       // Fetch team-shared sessions only if I'm a coach (per-team role) or head coach
@@ -1413,6 +1417,20 @@ export default function Analyzer() {
       toast({ title: next === "team" ? "Shared with team" : "Set to private" });
     } catch { /* ignore */ }
   }, [isSignedIn, sessionVisibility, toast]);
+
+  // Re-assign a past workout to a different team (must be one the user belongs to).
+  // Server validates membership; we update local state on success.
+  const changeSessionTeam = useCallback(async (sessionId: string, teamId: string | null) => {
+    if (!isSignedIn) return;
+    try {
+      await apiSetSessionTeam(sessionId, teamId);
+      setSessionTeamMap(prev => new Map([...prev, [sessionId, teamId]]));
+      const teamName = teamId ? (allTeams.find(t => t.team.id === teamId)?.team.name ?? "team") : null;
+      toast({ title: teamName ? `Shared with ${teamName}` : "Removed from team" });
+    } catch (e: unknown) {
+      toast({ title: "Couldn't change team", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
+    }
+  }, [isSignedIn, allTeams, toast]);
 
   // Attach a Garmin / FIT file to an existing accelerometer session
   const attachFitToSession = useCallback(async (sessionId: string, file: File) => {
@@ -2767,31 +2785,55 @@ export default function Analyzer() {
                           </p>
                         </div>
                       )}
-                      <div className="mt-3 pt-3 border-t flex items-center justify-between gap-2">
+                      <div className="mt-3 pt-3 border-t flex items-center justify-between gap-2 flex-wrap">
                         <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
                           <CloudCheck className="h-3 w-3" /> Saved
                         </span>
-                        {/* Visibility toggle — click to flip between "shared with coaches" and "private". */}
-                        {sessionVisibility.has(s.id) && (() => {
-                          const isTeam = sessionVisibility.get(s.id) === "team";
-                          return (
-                            <button
-                              type="button"
-                              onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }}
-                              title={isTeam
-                                ? "Public — visible to your team's head coach and coaches. Click to make private."
-                                : "Private — only you can see it. Click to share with your team's coaches."}
-                              className={`text-xs font-medium flex items-center gap-1 rounded-md border px-2 py-1 transition-colors ${
-                                isTeam
-                                  ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20"
-                                  : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
-                              }`}>
-                              {isTeam
-                                ? <><Globe className="h-3 w-3" /> Public to coaches</>
-                                : <><Lock className="h-3 w-3" /> Private</>}
-                            </button>
-                          );
-                        })()}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {/* Team selector — only meaningful when the user belongs to multiple teams.
+                              Picks which team's coaches will see this workout (when visibility = public). */}
+                          {sessionTeamMap.has(s.id) && allTeams.length >= 2 && (() => {
+                            const current = sessionTeamMap.get(s.id) ?? "";
+                            return (
+                              <select
+                                value={current}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => {
+                                  e.stopPropagation();
+                                  const next = e.target.value || null;
+                                  changeSessionTeam(s.id, next);
+                                }}
+                                title="Choose which team this workout is shared with"
+                                className="text-xs rounded-md border border-border bg-background text-foreground px-1.5 py-1 max-w-[140px] truncate focus:outline-none focus:ring-2 focus:ring-primary/40">
+                                <option value="">No team</option>
+                                {allTeams.map(t => (
+                                  <option key={t.team.id} value={t.team.id}>{t.team.name}</option>
+                                ))}
+                              </select>
+                            );
+                          })()}
+                          {/* Visibility toggle — click to flip between "shared with coaches" and "private". */}
+                          {sessionVisibility.has(s.id) && (() => {
+                            const isTeam = sessionVisibility.get(s.id) === "team";
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }}
+                                title={isTeam
+                                  ? "Public — visible to your team's head coach and coaches. Click to make private."
+                                  : "Private — only you can see it. Click to share with your team's coaches."}
+                                className={`text-xs font-medium flex items-center gap-1 rounded-md border px-2 py-1 transition-colors ${
+                                  isTeam
+                                    ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20"
+                                    : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
+                                }`}>
+                                {isTeam
+                                  ? <><Globe className="h-3 w-3" /> Public to coaches</>
+                                  : <><Lock className="h-3 w-3" /> Private</>}
+                              </button>
+                            );
+                          })()}
+                        </div>
                       </div>
                       <div className="mt-2 flex items-center gap-3 flex-wrap">
                         {canOpen && (

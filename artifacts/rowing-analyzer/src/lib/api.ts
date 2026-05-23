@@ -240,5 +240,7 @@ export const saveSession = (s: {
 }): Promise<ApiSession> => apiFetch("/sessions", { method: "POST", body: JSON.stringify(s) });
 export const setVisibility = (id: string, visibility: "private" | "team"): Promise<ApiSession> =>
   apiFetch(`/sessions/${id}/visibility`, { method: "PATCH", body: JSON.stringify({ visibility }) });
+export const setSessionTeam = (id: string, teamId: string | null): Promise<ApiSession> =>
+  apiFetch(`/sessions/${id}/team`, { method: "PATCH", body: JSON.stringify({ teamId }) });
 export const deleteSession = (id: string): Promise<void> =>
   apiFetch(`/sessions/${id}`, { method: "DELETE" });

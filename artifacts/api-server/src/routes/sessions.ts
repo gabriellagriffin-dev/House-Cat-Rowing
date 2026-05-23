@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { eq, and } from "drizzle-orm";
-import { db, sessionsTable, usersTable } from "@workspace/db";
+import { db, sessionsTable, usersTable, teamMembersTable } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
@@ -64,6 +64,42 @@ router.patch("/:id/visibility", requireAuth, async (req, res) => {
   const [updated] = await db
     .update(sessionsTable)
     .set({ visibility })
+    .where(and(eq(sessionsTable.id, id), eq(sessionsTable.userId, userId)))
+    .returning();
+  if (!updated) {
+    res.status(404).json({ error: "Session not found" });
+    return;
+  }
+  res.json(updated);
+});
+
+/**
+ * PATCH /api/sessions/:id/team — change which team a workout is shared with.
+ * Accepts `{ teamId: string | null }`. The user must be a member of the chosen team
+ * (so they can't expose data to a team they don't belong to). `null` un-scopes
+ * the workout from any team — the visibility toggle still controls whether
+ * coaches see it, but with no team it won't surface in any coach's view.
+ */
+router.patch("/:id/team", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const id = req.params.id as string;
+  const { teamId } = req.body as { teamId: string | null };
+  if (teamId !== null && typeof teamId !== "string") {
+    res.status(400).json({ error: "teamId must be a string or null" });
+    return;
+  }
+  if (teamId) {
+    const [membership] = await db.select().from(teamMembersTable).where(
+      and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+    );
+    if (!membership) {
+      res.status(403).json({ error: "You're not a member of that team" });
+      return;
+    }
+  }
+  const [updated] = await db
+    .update(sessionsTable)
+    .set({ teamId })
     .where(and(eq(sessionsTable.id, id), eq(sessionsTable.userId, userId)))
     .returning();
   if (!updated) {
