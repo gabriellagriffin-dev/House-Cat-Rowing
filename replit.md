@@ -61,7 +61,7 @@ A rowing performance analysis app (formerly "Rowing Analyzer") where users uploa
 
 ## User preferences
 
-- Rest detection should use boat sensor (stroke coach) only — not combined sensor average
+- Rest detection should use boat sensor (stroke coach) as PRIMARY signal — never an average across boat+oar. Oar sensor may AUGMENT (union additional rest segments) when its feather/tap-down cycle is missing on consecutive strokes, but it never replaces or dilutes the boat-sensor decision.
 - Device sync must be timestamp-based, not index-based
 
 ## Gotchas

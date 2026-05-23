@@ -72,6 +72,9 @@ interface Stroke {
   finishHeightDeg: number;  // handle pitch at finish
   tapDownDeg: number;       // additional pitch drop in ~0.35 s after finish
   featherDeg: number;       // 0 = blade held square through recovery, 90 = full feather
+  // Drive = catch → finish; recovery = finish → next catch. 0 when indices invalid.
+  driveSec: number;
+  recoverySec: number;
 }
 
 interface RestSegment { start: number; end: number; }
@@ -1218,9 +1221,11 @@ export default function Analyzer() {
     const inRest  = (t: number) =>
       restSegments.some(s => t >= s.start && t <= s.end) ||
       drillSegments.some(s => t >= s.start && t <= s.end);
-    const totalRestTime  = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
+    // These three are recomputed later if the feather-validated rest extension
+    // (below, after the stroke pass) adds segments — keep them mutable.
+    let totalRestTime  = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
     const totalDrillTime = drillSegments.reduce((a, s) => a + (s.end - s.start), 0);
-    const totalActiveTime = totalDuration - totalRestTime - totalDrillTime;
+    let totalActiveTime = totalDuration - totalRestTime - totalDrillTime;
 
     // ── Stroke detection ──
     const mean  = smoothed.reduce((a, d) => a + d.s1magAvg, 0) / smoothed.length;
@@ -1250,6 +1255,7 @@ export default function Analyzer() {
           catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0,
           catchIndex: -1, finishIndex: -1,
           catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, featherDeg: 0,
+          driveSec: 0, recoverySec: 0,
         });
         lastT = d.time;
       }
@@ -1482,6 +1488,124 @@ export default function Analyzer() {
       // Stash the validity flag for the stats block to pick up.
       (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid = oarHeightValid;
     }
+
+    // ── Drive vs recovery time (catch → finish vs finish → next catch) ─────
+    // Good technique: ratio of recovery to drive ≈ 2:1 (recovery should be
+    // about twice as long as the drive). Higher ratio = pulling too hard on
+    // the drive or rushing the recovery is fine, but a 1:1 ratio means
+    // rushing the slide back to the catch — common power-leak.
+    for (let si = 0; si < strokes.length; si++) {
+      const st = strokes[si];
+      if (st.catchIndex < 0 || st.finishIndex < 0 || st.finishIndex <= st.catchIndex) continue;
+      st.driveSec = Math.round((data[st.finishIndex].time - data[st.catchIndex].time) * 100) / 100;
+      const nextC = (si < strokes.length - 1) ? strokes[si + 1].catchIndex : -1;
+      if (nextC > st.finishIndex) {
+        st.recoverySec = Math.round((data[nextC].time - data[st.finishIndex].time) * 100) / 100;
+      }
+    }
+
+    // ── Feather-validated rest extension ───────────────────────────────────
+    // When the oar sensor is live, a real stroke has either a tap-down OR a
+    // feather signature. Runs of 3+ consecutive "strokes" with neither
+    // (tapDown < 0.5° AND |feather| < 5°) are almost always boat sway being
+    // misread as strokes during rest. Convert any such run spanning ≥3 s
+    // into an additional rest segment and merge with the boat-sensor rest.
+    const oarValidForRest = (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid === true;
+    if (oarValidForRest && strokes.length >= 3) {
+      // Require valid catch/finish indices so we know feather/tap-down were
+      // actually MEASURED (default zeros on indexless strokes would otherwise
+      // be classified "still" by accident). featherDeg=-1 is the explicit
+      // "drive vel too low to measure" sentinel — that itself indicates a
+      // non-rowing sample, so it's allowed.
+      const isStill = (s: Stroke) =>
+        s.catchIndex >= 0 && s.finishIndex >= 0 &&
+        s.tapDownDeg < 0.5 && (s.featherDeg < 0 || s.featherDeg < 5);
+      const oarRest: RestSegment[] = [];
+      let runStart = -1;
+      let runCount = 0;
+      for (let i = 0; i < strokes.length; i++) {
+        if (isStill(strokes[i])) {
+          if (runStart < 0) { runStart = i; runCount = 1; } else runCount++;
+        } else {
+          if (runCount >= 3) {
+            const t0 = strokes[runStart].time;
+            const t1 = strokes[runStart + runCount - 1].time;
+            if (t1 - t0 >= 3) oarRest.push({ start: t0, end: t1 });
+          }
+          runStart = -1; runCount = 0;
+        }
+      }
+      if (runCount >= 3 && runStart >= 0) {
+        const t0 = strokes[runStart].time;
+        const t1 = strokes[runStart + runCount - 1].time;
+        if (t1 - t0 >= 3) oarRest.push({ start: t0, end: t1 });
+      }
+      if (oarRest.length > 0) {
+        // Union with the existing boat-sensor rest segments, then sort + merge
+        // overlaps so totals stay coherent.
+        const all = [...restSegments, ...oarRest].sort((a, b) => a.start - b.start);
+        const merged: RestSegment[] = [];
+        for (const seg of all) {
+          if (merged.length > 0 && seg.start <= merged[merged.length - 1].end + REST_MERGE_GAP) {
+            merged[merged.length - 1].end = Math.max(merged[merged.length - 1].end, seg.end);
+          } else merged.push({ ...seg });
+        }
+        restSegments.length = 0;
+        for (const m of merged) restSegments.push(m);
+        // Rest totals + accelerometer-derived stroke rate must be recomputed
+        // now that we've expanded the rest window. Compute totalActiveTime
+        // from the UNION of rest+drill segments so any drill window that now
+        // sits inside a rest window isn't subtracted twice.
+        totalRestTime = restSegments.reduce((a, s) => a + (s.end - s.start), 0);
+        const nonActiveUnion: RestSegment[] = [...restSegments, ...drillSegments]
+          .sort((a, b) => a.start - b.start)
+          .reduce<RestSegment[]>((acc, seg) => {
+            if (acc.length > 0 && seg.start <= acc[acc.length - 1].end) {
+              acc[acc.length - 1].end = Math.max(acc[acc.length - 1].end, seg.end);
+            } else acc.push({ ...seg });
+            return acc;
+          }, []);
+        const totalNonActive = nonActiveUnion.reduce((a, s) => a + (s.end - s.start), 0);
+        totalActiveTime = Math.max(0, totalDuration - totalNonActive);
+        // Only recompute the accel-derived avg rate if a device-truth override
+        // did NOT actually apply. Probe via strokeCountOverride: it's
+        // initialized to strokes.length and only mutates when NK/FIT supplied
+        // a real count. Presence of metadata alone isn't enough — the
+        // override path can early-return without applying.
+        if (strokeCountOverride === strokes.length) {
+          avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
+        }
+      }
+    }
+
+    // ── Drive / recovery aggregates + feather consistency ──────────────────
+    const driveStrokes = strokes.filter(s => s.driveSec > 0 && s.recoverySec > 0);
+    const avgDriveSec    = driveStrokes.length > 0
+      ? Math.round(meanOf(driveStrokes.map(s => s.driveSec))    * 100) / 100 : 0;
+    const avgRecoverySec = driveStrokes.length > 0
+      ? Math.round(meanOf(driveStrokes.map(s => s.recoverySec)) * 100) / 100 : 0;
+    // Recovery:Drive ratio — coaching target ≈ 2.0. <1.5 = rushing the
+    // slide; >2.5 = pausing too long / drifting.
+    const driveRecoveryRatio = avgDriveSec > 0
+      ? Math.round((avgRecoverySec / avgDriveSec) * 100) / 100 : 0;
+    // Stroke-to-stroke variability of feather angle — separate from height
+    // CV because feather can be erratic while pitch is steady (and vice versa).
+    // Inline filter (featherStrokes is declared further down); both use the
+    // same featherDeg >= 0 sentinel so they stay in sync.
+    //
+    // Floor the denominator at 15° so squared-blade drills (mean feather ~ 0°)
+    // don't make a small SD look like 200% CV. A typical full-feather stroke
+    // is ~80–90°, so 15° is well below any real rowing reading and only
+    // kicks in when the rower simply isn't feathering — exactly the regime
+    // where the raw CV is meaningless anyway.
+    const featherCVPct = (() => {
+      const vals = strokes.filter(s => s.featherDeg >= 0).map(s => s.featherDeg);
+      if (vals.length === 0) return 0;
+      const m = meanOf(vals);
+      const s = stdOf(vals, m);
+      const denom = Math.max(m, 15);
+      return Math.round((s / denom) * 1000) / 10;
+    })();
 
     // ── Stroke length (handle travel during drive) ──────────────────────────
     // stroke_length_m = arc_radians × inboard_metres. Use the user-supplied
@@ -1778,6 +1902,7 @@ export default function Analyzer() {
       drillSegments, totalDrillTime,
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
       avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
+      avgDriveSec, avgRecoverySec, driveRecoveryRatio, featherCVPct,
       oarHeightValid,
       avgPeakForce: forceMean,
       inboardM: INBOARD_M,
@@ -4298,11 +4423,38 @@ export default function Analyzer() {
             <h3 className="text-sm font-semibold text-foreground">Oar Handle Pitch & Feather</h3>
             <p className="text-xs text-muted-foreground">Relative tilt in degrees · proxy from oar sensor gravity</p>
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             {(() => {
               const v = stats.oarHeightValid;
               const fmt = (n: string, suffix: string) => v ? `${n}${suffix}` : "—";
+              // Drive / recovery don't depend on oar pitch — catch and finish
+              // indices come from the boat sensor and are always available.
+              const dr = stats.driveRecoveryRatio;
               return [
+                {
+                  label: "Drive Time",
+                  value: stats.avgDriveSec > 0 ? `${stats.avgDriveSec.toFixed(2)}s` : "—",
+                  sub: stats.avgDriveSec > 0 ? "Catch → finish" : "Need stroke detection",
+                  color: "text-[hsl(var(--chart-3))]",
+                },
+                {
+                  label: "Recovery Time",
+                  value: stats.avgRecoverySec > 0 ? `${stats.avgRecoverySec.toFixed(2)}s` : "—",
+                  sub: stats.avgRecoverySec > 0 ? "Finish → next catch" : "Need stroke detection",
+                  color: "text-[hsl(var(--chart-4))]",
+                },
+                {
+                  label: "R:D Ratio",
+                  value: dr > 0 ? `${dr.toFixed(2)} : 1` : "—",
+                  sub: dr === 0 ? "Need stroke detection"
+                    : dr >= 1.8 && dr <= 2.4 ? "On target (≈ 2:1)"
+                    : dr < 1.8 ? "Rushing the slide"
+                    : "Long recovery / drifting",
+                  color: dr === 0 ? "text-muted-foreground"
+                    : dr >= 1.8 && dr <= 2.4 ? "text-green-600 dark:text-green-400"
+                    : dr < 1.5 || dr > 2.8 ? "text-red-500"
+                    : "text-orange-500",
+                },
                 {
                   label: "Catch Pitch",
                   value: fmt(stats.avgCatchHeightDeg.toFixed(1), "°"),
@@ -4349,6 +4501,18 @@ export default function Analyzer() {
                   color: !v ? "text-muted-foreground"
                     : stats.heightCVPct < 10 ? "text-green-600 dark:text-green-400"
                     : stats.heightCVPct < 20 ? "text-orange-500"
+                    : "text-red-500",
+                },
+                {
+                  label: "Feather Consistency",
+                  value: fmt(stats.featherCVPct.toFixed(1), "% CV"),
+                  sub: !v ? "No oar sensor signal"
+                    : stats.featherCVPct < 12 ? "Very consistent feather"
+                    : stats.featherCVPct < 25 ? "Moderate variability"
+                    : "Erratic feather",
+                  color: !v ? "text-muted-foreground"
+                    : stats.featherCVPct < 12 ? "text-green-600 dark:text-green-400"
+                    : stats.featherCVPct < 25 ? "text-orange-500"
                     : "text-red-500",
                 },
               ];
