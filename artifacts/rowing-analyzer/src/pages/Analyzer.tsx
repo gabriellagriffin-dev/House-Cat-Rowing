@@ -1622,8 +1622,8 @@ export default function Analyzer() {
               <p className="text-xs text-muted-foreground mb-2">Affects which end of the stroke is labelled catch vs finish.</p>
               <div className="flex gap-2">
                 {([
-                  { value: "stern", label: "Stern rigger", desc: "Standard — rigger behind the rower" },
-                  { value: "bow",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
+                  { value: "stern", label: "Stern rigger", desc: "Standard — oar attached to a rigger in front of the rower (toward the stern of the boat)" },
+                  { value: "bow",   label: "Bow rigger",   desc: "Oar attached to a rigger behind the rower (toward the bow of the boat)" },
                 ] as { value: RiggerPosition; label: string; desc: string }[]).map(opt => (
                   <button key={opt.value}
                     onClick={() => setBoatConfig(prev => ({ ...prev, riggerPosition: opt.value }))}
@@ -1863,8 +1863,8 @@ export default function Analyzer() {
                   <p className="text-[11px] text-muted-foreground">Which end of the boat is the rigger on?</p>
                   <div className="flex flex-wrap gap-2">
                     {([
-                      { value: "bow-rigger",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
-                      { value: "stern-rigger", label: "Stern rigger", desc: "Rigger behind the rower (standard)" },
+                      { value: "bow-rigger",   label: "Bow rigger",   desc: "Oar attached to a rigger behind the rower (toward the bow)" },
+                      { value: "stern-rigger", label: "Stern rigger", desc: "Standard — oar attached to a rigger in front of the rower (toward the stern)" },
                     ] as { value: SensorForeAft; label: string; desc: string }[]).map(opt => (
                       <button key={opt.value}
                         onClick={() => setBoatConfig(prev => ({ ...prev, sensorForeAft: opt.value }))}
@@ -2169,8 +2169,9 @@ export default function Analyzer() {
             <div className="border-t pt-4 space-y-3">
               <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Rigger</p>
               <p className="text-[11px] text-muted-foreground">
-                Whether each rower's rigger sits behind them (stern-rigged) or in front (bow-rigged), and which seat the
-                rigger belongs to. Rigger position flips which end of the stroke is labelled catch vs finish.
+                Whether each rower's oar is attached to a rigger in front of them (stern-rigged, standard) or behind them
+                (bow-rigged), and which seat the rigger belongs to. Rigger position flips which end of the stroke is
+                labelled catch vs finish.
               </p>
               {riggers.length === 0 ? (
                 <p className="text-[11px] text-muted-foreground italic">Add an oar sensor above to configure its rigger.</p>
@@ -2185,8 +2186,8 @@ export default function Analyzer() {
                         <span className="text-[11px] font-medium text-foreground min-w-[110px]">{seatLabel}</span>
                         <div className="flex gap-1">
                           {([
-                            { value: "stern", label: "Stern rigger", desc: "Rigger behind the rower (standard)" },
-                            { value: "bow",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
+                            { value: "stern", label: "Stern rigger", desc: "Standard — oar attached to a rigger in front of the rower (toward the stern)" },
+                            { value: "bow",   label: "Bow rigger",   desc: "Oar attached to a rigger behind the rower (toward the bow)" },
                           ] as { value: RiggerPosition; label: string; desc: string }[]).map(rp => (
                             <button key={rp.value}
                               onClick={() => setRigger(rp.value, r.sourceIdx)}
