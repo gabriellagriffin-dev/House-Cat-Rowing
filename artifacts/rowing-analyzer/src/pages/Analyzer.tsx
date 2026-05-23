@@ -228,6 +228,54 @@ function parseTimeString(raw: string): number | null {
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
 /**
+ * Some sensor exports report acceleration in **g (gravity units)** instead of
+ * m/s² — header looks like `AccX(g)` and a stationary axis reads ~1.0. The
+ * rest of the pipeline assumes m/s² everywhere (`ANGLE_G = 9.81`, the oar
+ * sensor-live gate `s2magStd > 0.5`, the boat-sync impact thresholds in
+ * m/s², etc.), so a g-unit file silently looks like a flat / dead sensor.
+ *
+ * Detection priority:
+ *   1) Header contains "(g)" or "_g" anywhere on an Acc* column — definitive.
+ *      Tolerates separators/spaces: matches AccX(g), Acc_X (g), Acc X(g),
+ *      Accel X (g), AccelX_g, accX (G), etc.
+ *   2) Magnitude fallback: a 1g axis at rest reads ~1.0 in g units and ~9.8
+ *      in m/s². We convert ONLY when the median |s1mag| sits inside the
+ *      g-band [0.7, 1.6] — i.e. real gravity-dominant data. We deliberately
+ *      do NOT convert just because the magnitude is small: a malformed /
+ *      unplugged m/s² recording can read near-zero noise, and blanket
+ *      conversion would amplify that noise by 9.81 and trip the "sensor
+ *      live" gate falsely (the inverse of the original bug).
+ * Conversion: multiply every accel field by g (m/s² per g).
+ */
+const G_TO_MS2 = 9.81;
+function normalizeAccelUnits(points: DataPoint[], headers: string[]): DataPoint[] {
+  if (points.length === 0) return points;
+  // Header form: any "Acc"-prefixed column where "(g)" or "_g" appears
+  // somewhere in the same header. Allows arbitrary letters/spaces/underscores
+  // between "Acc" and the unit marker.
+  const headerSaysG = headers.some(h =>
+    /\bacc(?:el)?[\w\s.-]*\(\s*g\s*\)/i.test(h) ||
+    /\bacc(?:el)?[\w\s.-]*_g\b/i.test(h));
+  let convert = headerSaysG;
+  if (!convert) {
+    const mags = points.map(p => p.s1mag).filter(v => v > 0).sort((a, b) => a - b);
+    if (mags.length > 0) {
+      const med = mags[Math.floor(mags.length / 2)];
+      // Tight g-band: rules out near-zero (unplugged m/s² stream) AND
+      // anything that looks like real m/s² motion.
+      if (med >= 0.7 && med <= 1.6) convert = true;
+    }
+  }
+  if (!convert) return points;
+  for (const p of points) {
+    p.s1x *= G_TO_MS2; p.s1y *= G_TO_MS2; p.s1z *= G_TO_MS2;
+    p.s2x *= G_TO_MS2; p.s2y *= G_TO_MS2; p.s2z *= G_TO_MS2;
+    p.s1mag *= G_TO_MS2; p.s2mag *= G_TO_MS2;
+  }
+  return points;
+}
+
+/**
  * Detect and parse two layouts:
  *  1. INTERLEAVED: single AccX/Y/Z columns, DeviceName col distinguishes Boat vs Oar
  *  2. COLUMNAR: two sets of xyz columns (original assumption)
@@ -362,7 +410,7 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
         s2mag: Math.sqrt(s2x*s2x + s2y*s2y + s2z*s2z),
       });
     }
-    return points;
+    return normalizeAccelUnits(points, headers);
   }
 
   // ---- Layout 2: columnar (original) ----
@@ -391,7 +439,7 @@ function parseSheet(raw: unknown[][]): DataPoint[] {
   const scale = maxSpan > 7200 ? 0.001 : 1;
   const t0col = parsed[0]?.time ?? 0;
   for (const d of parsed) d.time = (d.time - t0col) * scale;
-  return parsed;
+  return normalizeAccelUnits(parsed, headers);
 }
 
 // ─── Session Record ──────────────────────────────────────────────────────────
