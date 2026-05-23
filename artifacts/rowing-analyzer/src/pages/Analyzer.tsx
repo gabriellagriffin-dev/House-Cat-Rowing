@@ -4519,12 +4519,42 @@ export default function Analyzer() {
         {/* FIT data overlay — shown only for .fit imports */}
         {activeSession?.fitMeta && (() => {
           const fm = activeSession.fitMeta!;
+          const nm = activeSession.nkMeta;
+          // When NK SpeedCoach is also attached, NK wins on overlapping
+          // metrics because it's mounted on the boat and reports per-stroke
+          // truth from the oarlock. Hide redundant FIT cards/charts to avoid
+          // two conflicting "Distance" tiles, then show a cross-check footer
+          // so the watch numbers are still visible for sanity checking.
+          const nkHasGps = !!nm?.hasGps;
+          const nkHasSpm = !!(nm?.avgSpm && nm.avgSpm > 0);
+          const nkHasDistance = !!(nm?.totalDistanceM && nm.totalDistanceM > 0);
+          const showFitPaceKpi   = !!(fm.avgSpeed && fm.avgSpeed > 0) && !nkHasGps;
+          const showFitSpmKpi    = !!(fm.hasStrokeRate && fm.avgCadence) && !nkHasSpm;
+          const showFitDistKpi   = !!(fm.totalDistance && fm.totalDistance > 0) && !nkHasDistance;
+          const showFitPaceChart = fm.pacePoints.length > 1 && !nkHasGps;
+          const showFitSpmChart  = fm.hasStrokeRate && fm.strokeRatePoints.length > 1 && !nkHasSpm;
+          // Cross-check note when both sources reported GPS distance.
+          let crossCheckNote: string | null = null;
+          if (nkHasDistance && fm.totalDistance && fm.totalDistance > 0) {
+            const nkKm = (nm!.totalDistanceM as number) / 1000;
+            const fitKm = fm.totalDistance / 1000;
+            const diffPct = Math.abs(fitKm - nkKm) / Math.max(nkKm, 0.001) * 100;
+            const agreement = diffPct < 3 ? "agrees within 3%" : diffPct < 8 ? `differs by ${diffPct.toFixed(0)}%` : `differs by ${diffPct.toFixed(0)}% — possible GPS quality issue`;
+            crossCheckNote = `Garmin GPS distance: ${fitKm.toFixed(2)} km (${agreement} of the NK reading shown below).`;
+          } else if (nkHasGps && fm.pacePoints.length > 1 && !showFitPaceChart) {
+            crossCheckNote = "Pace shown in the NK panel below — NK is mounted on the boat so it's the canonical source.";
+          }
           const formatPace = (per500: number) => {
             if (!per500 || per500 <= 0) return "—";
             const m = Math.floor(per500 / 60);
             const s = Math.round(per500 % 60);
             return `${m}:${String(s).padStart(2, "0")} /500m`;
           };
+          // If everything in this block would be hidden, render nothing rather
+          // than an empty header — happens when NK fully shadows a FIT file
+          // that also had no heart-rate data.
+          const hasAnyContent = fm.hasHeartRate || showFitPaceKpi || showFitSpmKpi || showFitDistKpi || showFitPaceChart || showFitSpmChart || crossCheckNote;
+          if (!hasAnyContent) return null;
           return (
             <div className="space-y-4">
               {/* Summary badges */}
@@ -4558,31 +4588,34 @@ export default function Analyzer() {
                     </CardContent>
                   </Card>
                 )}
-                {fm.avgSpeed && fm.avgSpeed > 0 && (
+                {showFitPaceKpi && (
                   <Card>
                     <CardContent className="p-4">
                       <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Pace</p>
-                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(500 / fm.avgSpeed)}</p>
+                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(500 / fm.avgSpeed!)}</p>
                     </CardContent>
                   </Card>
                 )}
-                {fm.hasStrokeRate && fm.avgCadence && (
+                {showFitSpmKpi && (
                   <Card>
                     <CardContent className="p-4">
                       <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Stroke Rate</p>
-                      <p className="text-lg font-bold mt-1 text-green-600">{Math.round(fm.avgCadence)} <span className="text-xs font-normal text-muted-foreground">spm</span></p>
+                      <p className="text-lg font-bold mt-1 text-green-600">{Math.round(fm.avgCadence!)} <span className="text-xs font-normal text-muted-foreground">spm</span></p>
                     </CardContent>
                   </Card>
                 )}
-                {fm.totalDistance && fm.totalDistance > 0 && (
+                {showFitDistKpi && (
                   <Card>
                     <CardContent className="p-4">
                       <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance</p>
-                      <p className="text-lg font-bold mt-1 text-primary">{(fm.totalDistance / 1000).toFixed(2)} <span className="text-xs font-normal text-muted-foreground">km</span></p>
+                      <p className="text-lg font-bold mt-1 text-primary">{(fm.totalDistance! / 1000).toFixed(2)} <span className="text-xs font-normal text-muted-foreground">km</span></p>
                     </CardContent>
                   </Card>
                 )}
               </div>
+              {crossCheckNote && (
+                <p className="text-xs text-muted-foreground italic px-1">{crossCheckNote}</p>
+              )}
 
               {/* HR over time chart */}
               {fm.hasHeartRate && fm.hrPoints.length > 1 && (
@@ -4611,7 +4644,7 @@ export default function Analyzer() {
               )}
 
               {/* Pace over time chart */}
-              {fm.pacePoints.length > 1 && (
+              {showFitPaceChart && (
                 <Card>
                   <CardHeader className="pb-2 pt-4 px-5">
                     <CardTitle className="text-sm flex items-center gap-1.5"><MapPin className="h-4 w-4 text-blue-500" /> Pace (per 500 m)</CardTitle>
@@ -4637,7 +4670,7 @@ export default function Analyzer() {
               )}
 
               {/* Stroke rate over time chart */}
-              {fm.hasStrokeRate && fm.strokeRatePoints.length > 1 && (
+              {showFitSpmChart && (
                 <Card>
                   <CardHeader className="pb-2 pt-4 px-5">
                     <CardTitle className="text-sm flex items-center gap-1.5"><Gauge className="h-4 w-4 text-green-600" /> Stroke Rate</CardTitle>
