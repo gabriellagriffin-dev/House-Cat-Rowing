@@ -543,6 +543,9 @@ export default function Analyzer() {
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
+  // Global analysis window — when set, ALL stats & charts are restricted to this slice.
+  const [analysisStart, setAnalysisStart]     = useState("");
+  const [analysisEnd, setAnalysisEnd]         = useState("");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
 
@@ -690,9 +693,45 @@ export default function Analyzer() {
     sessions.find(s => s.id === activeSessionId) ?? null,
   [sessions, activeSessionId]);
 
-  const data          = activeSession?.data ?? null;
+  const rawData       = activeSession?.data ?? null;
   const fileName      = activeSession?.fileName ?? null;
   const deviceLabels  = activeSession?.deviceLabels ?? (["Sensor 1", "Sensor 2"] as [string, string]);
+
+  // Parse "MM:SS" or "SS" → seconds. Returns null when input is blank/invalid.
+  const parseTimeStr = (s: string): number | null => {
+    if (!s.trim()) return null;
+    const parts = s.trim().split(":");
+    if (parts.length === 2) {
+      const m = parseInt(parts[0], 10), sec = parseFloat(parts[1]);
+      if (isNaN(m) || isNaN(sec)) return null;
+      return m * 60 + sec;
+    }
+    const sec = parseFloat(s);
+    return isNaN(sec) ? null : sec;
+  };
+
+  // Apply the global analysis window to the raw waveform before any stats are computed.
+  // Time is re-based so the window starts at t=0 (keeps duration/sample-rate math correct).
+  const data = useMemo(() => {
+    if (!rawData || rawData.length === 0) return rawData;
+    const startSec = parseTimeStr(analysisStart);
+    const endSec   = parseTimeStr(analysisEnd);
+    if (startSec === null && endSec === null) return rawData;
+    const total = rawData[rawData.length - 1].time;
+    const s = Math.max(0, startSec ?? 0);
+    const e = Math.min(total, endSec ?? total);
+    if (e <= s) return rawData;
+    const sliced = rawData.filter(d => d.time >= s && d.time <= e);
+    if (sliced.length < 10) return rawData;
+    return sliced.map(d => ({ ...d, time: d.time - s }));
+  }, [rawData, analysisStart, analysisEnd]);
+
+  const analysisWindowActive = useMemo(() => {
+    if (!rawData || rawData.length === 0) return false;
+    const startSec = parseTimeStr(analysisStart);
+    const endSec   = parseTimeStr(analysisEnd);
+    return startSec !== null || endSec !== null;
+  }, [rawData, analysisStart, analysisEnd]);
 
   // ── Analysis ──────────────────────────────────────────────────────────────
 
@@ -3317,6 +3356,70 @@ export default function Analyzer() {
                 </Card>
               )}
             </div>
+          );
+        })()}
+
+        {/* Analysis time window — restricts every stat & chart below to a slice */}
+        {rawData && rawData.length > 0 && (() => {
+          const total = rawData[rawData.length - 1].time;
+          return (
+            <Card className={analysisWindowActive ? "border-primary/60" : ""}>
+              <CardContent className="p-3 flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2 mr-2">
+                  <span className={`text-xs font-semibold uppercase tracking-wide ${analysisWindowActive ? "text-primary" : "text-muted-foreground"}`}>
+                    Analysis window
+                  </span>
+                  {analysisWindowActive && (
+                    <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs text-muted-foreground">From</label>
+                  <input
+                    type="text" placeholder="0:00"
+                    value={analysisStart}
+                    onChange={e => setAnalysisStart(e.target.value)}
+                    className="w-20 text-xs border border-border rounded px-2 py-1 bg-background text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs text-muted-foreground">To</label>
+                  <input
+                    type="text" placeholder={formatDuration(total)}
+                    value={analysisEnd}
+                    onChange={e => setAnalysisEnd(e.target.value)}
+                    className="w-20 text-xs border border-border rounded px-2 py-1 bg-background text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono"
+                  />
+                </div>
+                {/* Quick presets */}
+                <div className="flex items-center gap-1">
+                  {[
+                    { label: "First 5 min",  s: 0, e: Math.min(300, total) },
+                    { label: "Last 5 min",   s: Math.max(0, total - 300), e: total },
+                    { label: "Middle half",  s: total * 0.25, e: total * 0.75 },
+                  ].map(p => (
+                    <button key={p.label}
+                      onClick={() => { setAnalysisStart(formatDuration(p.s)); setAnalysisEnd(formatDuration(p.e)); }}
+                      className="text-[11px] px-2 py-1 rounded border border-border bg-background text-muted-foreground hover:text-foreground hover:border-primary/50">
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                {analysisWindowActive && (
+                  <button
+                    onClick={() => { setAnalysisStart(""); setAnalysisEnd(""); }}
+                    className="text-xs text-muted-foreground hover:text-foreground underline ml-auto">
+                    Show full session
+                  </button>
+                )}
+                <p className="basis-full text-[11px] text-muted-foreground">
+                  Format <code className="bg-muted px-1 rounded">M:SS</code> (e.g. <code className="bg-muted px-1 rounded">3:30</code>) or seconds. Full session is {formatDuration(total)}.
+                  {analysisWindowActive && " All stats, charts and exports below reflect just this slice."}
+                </p>
+              </CardContent>
+            </Card>
           );
         })()}
 
