@@ -605,6 +605,26 @@ interface SessionRecord {
       rest:     Array<{ start: number; end: number }>;
       drill:    Array<{ start: number; end: number }>;
     };
+    /** Full dashboard snapshot — lets the past-workout viewer render the
+     *  IDENTICAL dashboard as a fresh upload (KPIs, breakdown, consistency
+     *  cards, pieces, popups, all charts, raw axes, sensor correlation),
+     *  without storing the multi-MB raw waveform. We persist:
+     *   • a `stats` snapshot (the same shape `liveStats` produces below)
+     *   • downsampled `chartData` (~3000 pts) for raw-axes + force charts
+     *   • downsampled `scatterData` (~1000 pts) for sensor-correlation card
+     *   • deviceLabels and (if present at save time) the FIT / NK metas
+     *  Older saves that pre-date this snapshot won't have `full` — those
+     *  fall back to the legacy slim read-only viewer.  */
+    full?: {
+      // Loose typing on the snapshot itself — the real shape is the return
+      // of the in-component `liveStats` useMemo; we cast at the consumer.
+      stats: unknown;
+      chartData: DataPoint[];
+      scatterData: DataPoint[];
+      deviceLabels: [string, string];
+      fitMeta?: FitMeta;
+      nkMeta?: NkMeta;
+    };
   };
 }
 
@@ -1411,7 +1431,45 @@ export default function Analyzer() {
 
   const rawData       = activeSession?.data ?? null;
   const fileName      = activeSession?.fileName ?? null;
-  const deviceLabels  = activeSession?.deviceLabels ?? (["Sensor 1", "Sensor 2"] as [string, string]);
+  // Saved full-dashboard snapshot — populated only on past workouts that
+  // were saved after we started persisting the full snapshot. Drives the
+  // fall-throughs for stats / chartData / scatterData / fit + nk metas
+  // below, so the past-workout viewer renders the SAME dashboard as live.
+  const rawSavedFull  = activeSession?.summary?.full;
+  // Runtime shape guard — the persisted snapshot was JSON-round-tripped
+  // and could be from an older client, hand-edited, or partially written.
+  // The dashboard render dereferences ~50 deep fields on `stats`; if the
+  // shape is wrong we'd crash the page. We accept the snapshot only when
+  // all top-level fields the dashboard depends on are present and of the
+  // right kind. Anything else falls back to the slim past-workout viewer.
+  const savedFull = (() => {
+    if (!rawSavedFull) return undefined;
+    const s = rawSavedFull.stats as Record<string, unknown> | null | undefined;
+    if (!s || typeof s !== "object") return undefined;
+    const required = [
+      "duration", "strokeCount", "avgStrokeRate", "strokes",
+      "spmData", "forceByStroke", "symByStroke", "restSegments",
+      "drillSegments", "phases", "insights",
+    ] as const;
+    for (const k of required) {
+      if (!(k in s)) return undefined;
+    }
+    if (!Array.isArray(rawSavedFull.chartData) || !Array.isArray(rawSavedFull.scatterData)) return undefined;
+    return rawSavedFull;
+  })();
+  // Past sessions loaded from the account get a placeholder ["Sensor 1",
+  // "Sensor 2"] in syncAccount (raw waveform was never persisted, so we
+  // can't re-derive labels). When viewing one, prefer the snapshot's
+  // labels so the dashboard legends/cards show the ORIGINAL sensor names.
+  const deviceLabels  = (savedFull?.deviceLabels && activeSession?.fromAccount && (activeSession?.data?.length ?? 0) === 0)
+    ? savedFull.deviceLabels
+    : (activeSession?.deviceLabels
+        ?? savedFull?.deviceLabels
+        ?? (["Sensor 1", "Sensor 2"] as [string, string]));
+  // Effective FIT / NK metas — prefer freshly-attached on the active
+  // session, fall back to the saved snapshot when viewing a past workout.
+  const effectiveFitMeta = activeSession?.fitMeta ?? savedFull?.fitMeta;
+  const effectiveNkMeta  = activeSession?.nkMeta  ?? savedFull?.nkMeta;
 
   // Parse "MM:SS" or "SS" → seconds. Returns null when input is blank/invalid.
   const parseTimeStr = (s: string): number | null => {
@@ -1494,7 +1552,7 @@ export default function Analyzer() {
 
   // ── Analysis ──────────────────────────────────────────────────────────────
 
-  const stats = useMemo(() => {
+  const liveStats = useMemo(() => {
     if (!data || data.length < 10) return null;
 
     const totalDuration = data[data.length - 1].time;
@@ -2596,12 +2654,19 @@ export default function Analyzer() {
     };
   }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm, boatConfig.oarSensorMode, boatConfig.oarSensors, boatConfig.seatNumber]);
 
-  const chartData   = useMemo(() => data ? downsample(data, MAX_CHART_POINTS) : [], [data]);
-  const scatterData = useMemo(() => {
+  const liveChartData   = useMemo(() => data ? downsample(data, MAX_CHART_POINTS) : [], [data]);
+  const liveScatterData = useMemo(() => {
     if (!data) return [];
     const step = Math.max(1, Math.floor(data.length / 1000));
     return data.filter((_, i) => i % step === 0);
   }, [data]);
+
+  // Effective dashboard inputs — prefer live computation (fresh upload or
+  // re-uploaded past workout), fall back to the saved snapshot when viewing
+  // a past workout that has no raw waveform but does have a `full` snapshot.
+  const stats       = liveStats     ?? (savedFull?.stats as typeof liveStats) ?? null;
+  const chartData   = liveStats     ? liveChartData   : (savedFull?.chartData   ?? []);
+  const scatterData = liveStats     ? liveScatterData : (savedFull?.scatterData ?? []);
 
   // ── Account sync ──────────────────────────────────────────────────────────
   const syncAccount = useCallback(async () => {
@@ -2700,37 +2765,54 @@ export default function Analyzer() {
   // an enriched summary (including insights) back to the server and patch our
   // local sessions list so the Past Workouts tab can render per-workout insights.
   useEffect(() => {
-    if (!isSignedIn || !activeSessionId || !stats || !activeSession) return;
+    // Only auto-push the enriched snapshot when we have FRESH computed
+    // stats — viewing a past workout (where stats came from savedFull)
+    // must not overwrite the server copy with itself.
+    if (!isSignedIn || !activeSessionId || !liveStats || !activeSession) return;
     if (!savedIds.has(activeSessionId)) return;
+    const s = liveStats;
     const enriched: SessionRecord["summary"] = {
-      duration:        stats.duration,
-      strokeCount:     stats.strokeCount,
-      avgRate:         stats.avgStrokeRate,
-      symmetryScore:   stats.symmetryScore,
-      forceCV:         stats.forceCV,
-      spmCV:           stats.spmCV,
-      forceTrendPct:   stats.forceTrendPct,
-      popupCount:      stats.popupCount,
-      avgArcDeg:       stats.avgArcDeg,
-      avgStrokeLength: stats.avgStrokeLength,
-      avgCatchAngle:   stats.avgCatchAngle,
-      avgFinishAngle:  stats.avgFinishAngle,
-      avgPeakForce:    stats.avgPeakForce,
-      insights:        stats.insights,
+      duration:        s.duration,
+      strokeCount:     s.strokeCount,
+      avgRate:         s.avgStrokeRate,
+      symmetryScore:   s.symmetryScore,
+      forceCV:         s.forceCV,
+      spmCV:           s.spmCV,
+      forceTrendPct:   s.forceTrendPct,
+      popupCount:      s.popupCount,
+      avgArcDeg:       s.avgArcDeg,
+      avgStrokeLength: s.avgStrokeLength,
+      avgCatchAngle:   s.avgCatchAngle,
+      avgFinishAngle:  s.avgFinishAngle,
+      avgPeakForce:    s.avgPeakForce,
+      insights:        s.insights,
       series: {
-        spm:      stats.spmData,
-        force:    stats.forceByStroke,
-        symmetry: stats.symByStroke,
-        angles:   stats.strokes
-          .filter(s => s.arcDeg > 0)
-          .map(s => ({ time: s.time, catchAngle: s.catchAngle, finishAngle: s.finishAngle, arcDeg: s.arcDeg })),
-        rest:     stats.restSegments,
-        drill:    stats.drillSegments,
+        spm:      s.spmData,
+        force:    s.forceByStroke,
+        symmetry: s.symByStroke,
+        angles:   s.strokes
+          .filter(st => st.arcDeg > 0)
+          .map(st => ({ time: st.time, catchAngle: st.catchAngle, finishAngle: st.finishAngle, arcDeg: st.arcDeg })),
+        rest:     s.restSegments,
+        drill:    s.drillSegments,
+      },
+      // Full dashboard snapshot — everything the dashboard render reads, so
+      // re-opening this past workout shows the IDENTICAL screen. We persist
+      // the downsampled chartData / scatterData (same versions the live
+      // dashboard charts already render against) rather than the multi-MB
+      // raw waveform.
+      full: {
+        stats: s,
+        chartData:   liveChartData,
+        scatterData: liveScatterData,
+        deviceLabels,
+        fitMeta: activeSession.fitMeta,
+        nkMeta:  activeSession.nkMeta,
       },
     };
     const existing = activeSession.summary;
-    // Only push when insights are missing or stroke count changed materially.
-    if (existing.insights && existing.series && existing.strokeCount === enriched.strokeCount) return;
+    // Only push when the snapshot is missing or stroke count changed materially.
+    if (existing.full && existing.insights && existing.series && existing.strokeCount === enriched.strokeCount) return;
     const visibility = sessionVisibility.get(activeSessionId) ?? "private";
     apiSaveSession({
       id: activeSessionId,
@@ -2800,7 +2882,7 @@ export default function Analyzer() {
   // ── Past-workout charts view ──────────────────────────────────────────────
   // When the active session is a saved past workout with no raw data but does
   // have stored chart series, render a read-only viewer with the main charts.
-  if (activeSession && activeSession.fromAccount && activeSession.data.length === 0 && activeSession.summary.series) {
+  if (activeSession && activeSession.fromAccount && activeSession.data.length === 0 && activeSession.summary.series && !savedFull) {
     const sm     = activeSession.summary;
     const series = sm.series!;
     const dateStr = activeSession.createdAt
@@ -3023,7 +3105,7 @@ export default function Analyzer() {
 
   // ── Upload / Sessions overview ─────────────────────────────────────────────
 
-  if (!activeSessionId || !data || !stats) {
+  if (!activeSessionId || !stats) {
 
     // ── Shared sub-components ─────────────────────────────────────────────────
 
@@ -4708,14 +4790,14 @@ export default function Analyzer() {
               <Button variant="outline" size="sm"><UploadCloud className="h-4 w-4 mr-2" /> Add Session</Button>
             </div>
             {/* Attach Garmin FIT to the active session */}
-            {activeSessionId && !activeSession?.fitMeta && (
+            {activeSessionId && !effectiveFitMeta && (
               <div className="relative hidden sm:block">
                 <input type="file" accept=".fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                   onChange={ev => { const f = ev.target.files?.[0]; if (f && activeSessionId) attachFitToSession(activeSessionId, f); ev.target.value = ""; }} />
                 <Button variant="outline" size="sm"><Watch className="h-4 w-4 mr-2" /> Attach Garmin</Button>
               </div>
             )}
-            {activeSession?.fitMeta && (
+            {effectiveFitMeta && (
               <span className="hidden sm:flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400 font-medium bg-green-500/10 px-2.5 py-1 rounded-full">
                 <Watch className="h-3.5 w-3.5" /> Garmin attached
               </span>
@@ -4790,9 +4872,9 @@ export default function Analyzer() {
         )}
 
         {/* FIT data overlay — shown only for .fit imports */}
-        {activeSession?.fitMeta && (() => {
-          const fm = activeSession.fitMeta!;
-          const nm = activeSession.nkMeta;
+        {effectiveFitMeta && (() => {
+          const fm = effectiveFitMeta;
+          const nm = effectiveNkMeta;
           // When NK SpeedCoach is also attached, NK wins on overlapping
           // metrics because it's mounted on the boat and reports per-stroke
           // truth from the oarlock. Hide redundant FIT cards/charts to avoid
@@ -4919,8 +5001,8 @@ export default function Analyzer() {
             pace and stroke-rate charts. Device-truth metrics that aren't
             derivable from the accelerometer alone: GPS distance, GPS speed /
             500m split, distance-per-stroke. */}
-        {activeSession?.nkMeta && (() => {
-          const nm = activeSession.nkMeta!;
+        {effectiveNkMeta && (() => {
+          const nm = effectiveNkMeta;
           const formatPace = (per500: number) => {
             if (!per500 || per500 <= 0) return "—";
             const m = Math.floor(per500 / 60);
@@ -5077,7 +5159,7 @@ export default function Analyzer() {
                  : stats.strokeCountSource === "oar"    ? "oar reversals"
                  : undefined },
             { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary",
-              sub: activeSession?.nkMeta ? "from NK" : undefined },
+              sub: effectiveNkMeta ? "from NK" : undefined },
             // Distance and Pace tiles only appear when NK SpeedCoach GPS data
             // was attached — they're device-truth from the boat-mounted unit
             // so we surface them in the headline row rather than buried in
