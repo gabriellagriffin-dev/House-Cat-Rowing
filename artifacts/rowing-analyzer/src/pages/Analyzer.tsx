@@ -683,10 +683,35 @@ function detectActiveWindow(data: DataPoint[]): { t0: number; t1: number } {
   return { t0, t1 };
 }
 
-// Resolve device-truth strokeCount / avgSpm from NK SpeedCoach inside [t0, t1].
-// NK rows may be per-stroke (one row per stroke) or per-second (telemetry).
-// Per-stroke detection: totalStrokes ≈ points.length (within ±2).
-function nkOverrideStats(nk: NkMeta, t0: number, t1: number): { strokeCount: number; avgSpm: number } | null {
+/**
+ * Resolve device-truth metrics from an NK SpeedCoach export, restricted to the
+ * analysis window [t0, t1]. Returns every metric the file actually populates:
+ *
+ *   ALWAYS  → strokeCount, avgSpm (used to override accel peak detection)
+ *   GPS     → totalDistanceM, distancePerStroke, avgSpeedMs, avgPer500s
+ *   OARLOCK → avgDriveTimeS, avgRecoveryTimeS, avgCatchAngleDeg, avgDriveLengthM
+ *
+ * NK rows may be per-stroke (one row per stroke) or per-second telemetry —
+ * we detect per-stroke via totalStrokes ≈ points.length (±2). For
+ * per-second files we extrapolate strokeCount from avgSpm × duration.
+ *
+ * GPS units (SpdCoach 2837094) populate the GPS row; full SpeedCoach Pro +
+ * EmPower oarlock units populate the OARLOCK row too. The basic units leave
+ * those fields null and we leave the corresponding accel-derived stats in
+ * place — see consumer at the override site for the gate.
+ */
+function nkDeriveStats(nk: NkMeta, t0: number, t1: number): {
+  strokeCount: number;
+  avgSpm: number;
+  totalDistanceM?: number;
+  distancePerStroke?: number;
+  avgSpeedMs?: number;
+  avgPer500s?: number;
+  avgDriveTimeS?: number;
+  avgRecoveryTimeS?: number;
+  avgCatchAngleDeg?: number;
+  avgDriveLengthM?: number;
+} | null {
   if (!nk.points.length) return null;
   const inWin = nk.points.filter(p => p.time >= t0 && p.time <= t1);
   if (inWin.length === 0) return null;
@@ -696,7 +721,45 @@ function nkOverrideStats(nk: NkMeta, t0: number, t1: number): { strokeCount: num
   const avgSpm = validSpm.reduce((a, b) => a + b, 0) / validSpm.length;
   const duration = Math.max(0, t1 - t0);
   const strokeCount = isPerStroke ? inWin.length : Math.round((avgSpm / 60) * duration);
-  return { strokeCount, avgSpm };
+
+  // Distance: end-minus-start of distanceM in the trimmed window. NK
+  // distanceM is cumulative from session start, so a delta is the correct
+  // way to scope it to the analysis window. Fall back to file totals only
+  // when the analysis window covers (≥95%) of the recorded session.
+  const withDist = inWin.filter(p => p.distanceM !== null && p.distanceM >= 0);
+  let totalDistanceM: number | undefined;
+  if (withDist.length >= 2) {
+    const d0 = withDist[0].distanceM as number;
+    const d1 = withDist[withDist.length - 1].distanceM as number;
+    if (d1 > d0) totalDistanceM = d1 - d0;
+  }
+  if (totalDistanceM === undefined && nk.totalDistanceM && nk.totalDistanceM > 0) {
+    const recordedDur = nk.totalElapsedS ?? 0;
+    if (recordedDur > 0 && (t1 - t0) >= 0.95 * recordedDur) {
+      totalDistanceM = nk.totalDistanceM;
+    }
+  }
+  const distancePerStroke = totalDistanceM !== undefined && strokeCount > 0
+    ? totalDistanceM / strokeCount : undefined;
+
+  const validSpeed = inWin.map(p => p.speedMs).filter((v): v is number => v !== null && v > 0);
+  const avgSpeedMs = validSpeed.length > 0
+    ? validSpeed.reduce((a, b) => a + b, 0) / validSpeed.length : undefined;
+  const avgPer500s = avgSpeedMs && avgSpeedMs > 0 ? 500 / avgSpeedMs : undefined;
+
+  const meanOfField = (sel: (p: typeof inWin[number]) => number | null): number | undefined => {
+    const arr = inWin.map(sel).filter((v): v is number => v !== null && v > 0);
+    return arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : undefined;
+  };
+
+  return {
+    strokeCount, avgSpm,
+    totalDistanceM, distancePerStroke, avgSpeedMs, avgPer500s,
+    avgDriveTimeS: meanOfField(p => p.driveTimeS),
+    avgRecoveryTimeS: meanOfField(p => p.recoveryTimeS),
+    avgCatchAngleDeg: meanOfField(p => p.catchAngle),
+    avgDriveLengthM: meanOfField(p => p.driveLengthM),
+  };
 }
 
 // Quick summary for overview cards (lightweight stroke count, no full analysis).
@@ -1323,6 +1386,11 @@ export default function Analyzer() {
     // "strokeCountOverride !== strokes.length" as a sentinel — NK can
     // legitimately return the same count as the accelerometer detector.
     let deviceOverrideApplied = false;
+    // Reusable across the function: NK-derived device-truth metrics for the
+    // active analysis window. Drive/recovery, catch-angle and the NK KPI
+    // panel all read from this — compute once here so we don't re-scan the
+    // points array multiple times per stats recompute.
+    let nkDerived: ReturnType<typeof nkDeriveStats> = null;
     // Device-truth override: when NK SpeedCoach data is attached, prefer its
     // per-stroke totals / avg SPM over accelerometer peak detection. The NK
     // unit measures stroke count + cadence directly off the rower's catch, so
@@ -1331,8 +1399,12 @@ export default function Analyzer() {
       // Map back to NK's absolute timeline using the *applied* trim bounds —
       // never the requested ones, which can differ if the safety check
       // rejected an over-aggressive trim.
-      const ov = nkOverrideStats(activeSession.nkMeta, trimResult.appliedT0, trimResult.appliedT1);
-      if (ov) { avgStrokeRate = ov.avgSpm; strokeCountOverride = ov.strokeCount; deviceOverrideApplied = true; }
+      nkDerived = nkDeriveStats(activeSession.nkMeta, trimResult.appliedT0, trimResult.appliedT1);
+      if (nkDerived) {
+        avgStrokeRate = nkDerived.avgSpm;
+        strokeCountOverride = nkDerived.strokeCount;
+        deviceOverrideApplied = true;
+      }
     } else if (activeSession?.fitMeta?.avgCadence && activeSession.fitMeta.avgCadence > 0) {
       // FIT cadence as a softer prior — blend with accel estimate to reduce
       // under/over-count from missed/extra peaks.
@@ -1707,10 +1779,24 @@ export default function Analyzer() {
 
     // ── Drive / recovery aggregates + feather consistency ──────────────────
     const driveStrokes = strokes.filter(s => s.driveSec > 0 && s.recoverySec > 0);
-    const avgDriveSec    = driveStrokes.length > 0
+    let avgDriveSec    = driveStrokes.length > 0
       ? Math.round(meanOf(driveStrokes.map(s => s.driveSec))    * 100) / 100 : 0;
-    const avgRecoverySec = driveStrokes.length > 0
+    let avgRecoverySec = driveStrokes.length > 0
       ? Math.round(meanOf(driveStrokes.map(s => s.recoverySec)) * 100) / 100 : 0;
+    // Device-truth override: NK SpeedCoach Pro + EmPower oarlocks measure
+    // drive/recovery time directly per stroke. When present we use the NK
+    // averages — they're sub-100ms accurate vs. our accel-derived ones which
+    // depend on peak detection. Basic NK GPS units leave these null and we
+    // keep the accel-derived values.
+    let driveRecoveryFromDevice = false;
+    if (nkDerived?.avgDriveTimeS && nkDerived.avgDriveTimeS > 0) {
+      avgDriveSec = Math.round(nkDerived.avgDriveTimeS * 100) / 100;
+      driveRecoveryFromDevice = true;
+    }
+    if (nkDerived?.avgRecoveryTimeS && nkDerived.avgRecoveryTimeS > 0) {
+      avgRecoverySec = Math.round(nkDerived.avgRecoveryTimeS * 100) / 100;
+      driveRecoveryFromDevice = true;
+    }
     // Recovery:Drive ratio — coaching target ≈ 2.0. <1.5 = rushing the
     // slide; >2.5 = pausing too long / drifting.
     const driveRecoveryRatio = avgDriveSec > 0
@@ -1846,10 +1932,19 @@ export default function Analyzer() {
     }
 
     const validAngleStrokes = strokes.filter(s => s.arcDeg > 0);
-    const avgCatchAngle  = validAngleStrokes.length > 0
+    let avgCatchAngle  = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.catchAngle)) * 10) / 10 : 0;
     const avgFinishAngle = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.finishAngle)) * 10) / 10 : 0;
+    // Device-truth override for catch angle — NK oarlock units report this
+    // directly. Finish angle isn't in the NK schema (only catch + slip +
+    // finish are device-reported on some firmwares, and finish isn't
+    // surfaced in the parser yet), so we override only catch.
+    let catchAngleFromDevice = false;
+    if (nkDerived?.avgCatchAngleDeg !== undefined && nkDerived.avgCatchAngleDeg > 0) {
+      avgCatchAngle = Math.round(nkDerived.avgCatchAngleDeg * 10) / 10;
+      catchAngleFromDevice = true;
+    }
     const avgArcDeg      = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.arcDeg)) * 10) / 10 : 0;
     const avgStrokeLength = validAngleStrokes.length > 0
@@ -2128,6 +2223,15 @@ export default function Analyzer() {
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
       avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
       avgDriveSec, avgRecoverySec, driveRecoveryRatio, featherCVPct,
+      // Device-truth metrics from NK SpeedCoach (optional — present only when
+      // an NK CSV was uploaded with the session). Drives extra KPI cards and
+      // the per-stroke pace/SPM charts in the NK panel.
+      nkDistanceM:         nkDerived?.totalDistanceM,
+      nkDistancePerStroke: nkDerived?.distancePerStroke,
+      nkAvgSpeedMs:        nkDerived?.avgSpeedMs,
+      nkAvgPer500s:        nkDerived?.avgPer500s,
+      nkAvgDriveLengthM:   nkDerived?.avgDriveLengthM,
+      driveRecoveryFromDevice, catchAngleFromDevice,
       avgBoatSyncR, avgCatchImpact, avgRecoveryCV, boatSyncValid,
       oarHeightValid,
       avgPeakForce: forceMean,
@@ -4403,6 +4507,160 @@ export default function Analyzer() {
           );
         })()}
 
+        {/* NK SpeedCoach data overlay — shown only when an NK CSV is attached.
+            Mirrors the FIT block structure: KPI badges + KPI grid + per-stroke
+            pace and stroke-rate charts. Device-truth metrics that aren't
+            derivable from the accelerometer alone: GPS distance, GPS speed /
+            500m split, distance-per-stroke. */}
+        {activeSession?.nkMeta && (() => {
+          const nm = activeSession.nkMeta!;
+          const formatPace = (per500: number) => {
+            if (!per500 || per500 <= 0) return "—";
+            const m = Math.floor(per500 / 60);
+            const s = (per500 % 60);
+            // Tenths matter at race pace (e.g. 1:42.3 vs 1:42.9).
+            return `${m}:${s.toFixed(1).padStart(4, "0")} /500m`;
+          };
+          // Resample for chart performance — NK is per-stroke so usually
+          // small (≤500 rows), but a long row could push 1000+.
+          const strideFor = (n: number) => Math.max(1, Math.floor(n / 600));
+          const pacePts = nm.points
+            .filter(p => p.per500s !== null && p.per500s > 0 && p.per500s < 600)
+            .map(p => ({ time: p.time, per500s: p.per500s as number }));
+          const spmPts = nm.points
+            .filter(p => p.spm !== null && p.spm > 0)
+            .map(p => ({ time: p.time, spm: p.spm as number }));
+          const distM = stats.nkDistanceM ?? nm.totalDistanceM ?? 0;
+          const distPerStroke = stats.nkDistancePerStroke
+            ?? (distM > 0 && stats.strokeCount > 0 ? distM / stats.strokeCount : 0);
+          const avgPer500 = stats.nkAvgPer500s
+            ?? (nm.avgSplit500 && nm.avgSplit500 > 0 ? nm.avgSplit500 : 0);
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-2 items-center">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  NK SpeedCoach data
+                </span>
+                {nm.hasGps && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <MapPin className="h-3 w-3" /> GPS
+                  </span>
+                )}
+                {nm.hasHeartRate && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <HeartPulse className="h-3 w-3" /> Heart rate
+                  </span>
+                )}
+                {nm.hasPower && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    <Gauge className="h-3 w-3" /> Power
+                  </span>
+                )}
+                {nm.hasCatchAngle && (
+                  <span className="inline-flex items-center gap-1 text-xs bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 rounded-full px-2.5 py-0.5 font-medium">
+                    Oarlock
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {distM > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance</p>
+                      <p className="text-lg font-bold mt-1 text-primary tabular-nums">
+                        {distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`}
+                      </p>
+                      <p className="text-xs text-muted-foreground">from device</p>
+                    </CardContent>
+                  </Card>
+                )}
+                {avgPer500 > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Split</p>
+                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(avgPer500)}</p>
+                      {stats.nkAvgSpeedMs && stats.nkAvgSpeedMs > 0 && (
+                        <p className="text-xs text-muted-foreground">{stats.nkAvgSpeedMs.toFixed(2)} m/s</p>
+                      )}
+                    </CardContent>
+                  </Card>
+                )}
+                {distPerStroke > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance / Stroke</p>
+                      <p className="text-lg font-bold mt-1 text-primary tabular-nums">{distPerStroke.toFixed(1)} m</p>
+                      <p className="text-xs text-muted-foreground">Boat travel per stroke</p>
+                    </CardContent>
+                  </Card>
+                )}
+                {nm.avgSpm && nm.avgSpm > 0 && (
+                  <Card>
+                    <CardContent className="p-4">
+                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Stroke Rate</p>
+                      <p className="text-lg font-bold mt-1 text-green-600 tabular-nums">
+                        {nm.avgSpm.toFixed(1)} <span className="text-xs font-normal text-muted-foreground">spm</span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">{nm.totalStrokes ?? stats.strokeCount} strokes</p>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+
+              {pacePts.length > 1 && (
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-5">
+                    <CardTitle className="text-sm flex items-center gap-1.5"><MapPin className="h-4 w-4 text-blue-500" /> Pace per stroke (500 m split)</CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2 pb-4">
+                    <ResponsiveContainer width="100%" height={140}>
+                      <AreaChart data={pacePts.filter((_, i) => i % strideFor(pacePts.length) === 0)}>
+                        <defs>
+                          <linearGradient id="gNkPace" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
+                            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatClockTime(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis reversed domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" tickFormatter={v => formatPace(v)} width={80} />
+                        <Tooltip formatter={(v: number) => [formatPace(v), "Split"]} labelFormatter={v => formatDuration(Number(v))} />
+                        <Area type="monotone" dataKey="per500s" stroke="#3b82f6" fill="url(#gNkPace)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+
+              {spmPts.length > 1 && (
+                <Card>
+                  <CardHeader className="pb-2 pt-4 px-5">
+                    <CardTitle className="text-sm flex items-center gap-1.5"><Gauge className="h-4 w-4 text-green-600" /> Stroke rate per stroke</CardTitle>
+                  </CardHeader>
+                  <CardContent className="px-2 pb-4">
+                    <ResponsiveContainer width="100%" height={140}>
+                      <AreaChart data={spmPts.filter((_, i) => i % strideFor(spmPts.length) === 0)}>
+                        <defs>
+                          <linearGradient id="gNkSpm" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#16a34a" stopOpacity={0.25} />
+                            <stop offset="95%" stopColor="#16a34a" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatClockTime(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" spm" width={52} />
+                        <Tooltip formatter={(v: number) => [`${v.toFixed(1)} spm`, "Stroke Rate"]} labelFormatter={v => formatDuration(Number(v))} />
+                        <Area type="monotone" dataKey="spm" stroke="#16a34a" fill="url(#gNkSpm)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Analysis time window — restricts every stat & chart below to a slice */}
         {rawData && rawData.length > 0 && (() => {
           const total = rawData[rawData.length - 1].time;
@@ -4603,7 +4861,7 @@ export default function Analyzer() {
             {
               label: "Avg Catch Angle",
               value: `${stats.avgCatchAngle.toFixed(1)}°`,
-              sub: "Oar angle at blade entry",
+              sub: stats.catchAngleFromDevice ? "from device · NK oarlock" : "Oar angle at blade entry",
               color: "text-[hsl(var(--chart-1))]",
             },
             {
@@ -4663,13 +4921,17 @@ export default function Analyzer() {
                 {
                   label: "Drive Time",
                   value: stats.avgDriveSec > 0 ? `${stats.avgDriveSec.toFixed(2)}s` : "—",
-                  sub: stats.avgDriveSec > 0 ? "Catch → finish" : "Need stroke detection",
+                  sub: stats.avgDriveSec > 0
+                    ? (stats.driveRecoveryFromDevice ? "from device · NK" : "Catch → finish")
+                    : "Need stroke detection",
                   color: "text-[hsl(var(--chart-3))]",
                 },
                 {
                   label: "Recovery Time",
                   value: stats.avgRecoverySec > 0 ? `${stats.avgRecoverySec.toFixed(2)}s` : "—",
-                  sub: stats.avgRecoverySec > 0 ? "Finish → next catch" : "Need stroke detection",
+                  sub: stats.avgRecoverySec > 0
+                    ? (stats.driveRecoveryFromDevice ? "from device · NK" : "Finish → next catch")
+                    : "Need stroke detection",
                   color: "text-[hsl(var(--chart-4))]",
                 },
                 {
