@@ -3036,6 +3036,7 @@ export default function Analyzer() {
                             createdAt: s.createdAt ?? new Date().toISOString(),
                           }))}
                           formatDuration={formatDuration}
+                          onTeamChanged={syncAccount}
                         />
                       : <div className="flex flex-col items-center justify-center py-12 gap-2 text-center text-sm text-muted-foreground">
                           Loading your account…

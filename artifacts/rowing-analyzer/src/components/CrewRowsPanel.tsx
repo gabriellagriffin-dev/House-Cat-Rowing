@@ -8,6 +8,7 @@ import {
 import {
   listCrewRows, getCrewRow, createCrewRow, inviteCrewMember,
   respondToCrewInvite, linkSessionToCrewRow, deleteCrewRow, removeCrewMember,
+  joinTeam,
   type ApiCrewRow, type ApiCrewRowDetail, type ApiCrewRowMember,
   type ApiSession, type ApiTeamInfo,
 } from "@/lib/api";
@@ -17,6 +18,7 @@ interface Props {
   teamInfo: ApiTeamInfo | null;
   mySessions: ApiSession[];
   formatDuration: (s: number) => string;
+  onTeamChanged?: () => void;
 }
 
 interface RawSeriesShape {
@@ -205,7 +207,7 @@ function buildOverlay(
 
 // ─── Main panel ──────────────────────────────────────────────────────────────
 
-export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDuration }: Props) {
+export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDuration, onTeamChanged }: Props) {
   const [crewRows, setCrewRows] = useState<ApiCrewRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -255,9 +257,7 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
       </div>
 
       {!teamInfo && (
-        <Card><CardContent className="p-6 text-sm text-muted-foreground">
-          Join a team first — team-mates are picked from your team members.
-        </CardContent></Card>
+        <JoinTeamCard onJoined={() => onTeamChanged?.()} />
       )}
 
       {error && (
@@ -354,6 +354,60 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
         />
       )}
     </div>
+  );
+}
+
+// ─── Join team card ──────────────────────────────────────────────────────────
+
+function JoinTeamCard({ onJoined }: { onJoined: () => void }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (code.trim().length !== 6) { setError("Enter the 6-character invite code"); return; }
+    setBusy(true); setError(null);
+    try {
+      await joinTeam(code.trim().toUpperCase());
+      setCode("");
+      onJoined();
+    } catch (e) {
+      setError((e as Error).message || "Invalid code");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
+          <Users className="h-4 w-4 text-primary" /> Join a team
+        </CardTitle>
+        <CardDescription className="text-xs">
+          Enter the 6-character invite code from your coach to join their team and unlock team rows.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-0 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={code}
+            onChange={e => setCode(e.target.value.toUpperCase().slice(0, 6))}
+            onKeyDown={e => { if (e.key === "Enter") void submit(); }}
+            placeholder="XXXXXX"
+            maxLength={6}
+            className="w-32 text-sm border border-border rounded-lg px-3 py-2 bg-background uppercase tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
+          />
+          <Button size="sm" onClick={submit} disabled={busy || code.trim().length !== 6}>
+            {busy ? "Joining…" : "Join team"}
+          </Button>
+          <span className="text-xs text-muted-foreground">
+            Don't have a code? Create a team from the Members tab.
+          </span>
+        </div>
+        {error && <p className="text-xs text-destructive">{error}</p>}
+      </CardContent>
+    </Card>
   );
 }
 
