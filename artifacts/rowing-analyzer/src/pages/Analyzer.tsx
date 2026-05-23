@@ -3031,7 +3031,9 @@ export default function Analyzer() {
               <UserMenu
                 role={accountUser.role}
                 displayName={accountUser.displayName}
-                onProfileUpdate={(name, role) => setAccountUser(prev => prev ? { ...prev, displayName: name, role } : prev)}
+                isCreator={accountUser.isCreator}
+                creatorBadgeVisible={accountUser.creatorBadgeVisible}
+                onProfileUpdate={(name, role, creatorBadgeVisible) => setAccountUser(prev => prev ? { ...prev, displayName: name, role, ...(creatorBadgeVisible !== undefined ? { creatorBadgeVisible } : {}) } : prev)}
               />
             )}
             <Button data-testid="button-theme-toggle" variant="ghost" size="icon" className="shrink-0"

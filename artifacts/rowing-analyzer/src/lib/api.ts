@@ -18,6 +18,8 @@ export interface ApiUser {
   displayName: string;
   role: string;
   teamId: string | null;
+  isCreator: boolean;
+  creatorBadgeVisible: boolean;
 }
 
 export interface ApiTeam {

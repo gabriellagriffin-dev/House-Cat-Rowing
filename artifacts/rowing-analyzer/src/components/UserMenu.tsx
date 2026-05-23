@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useUser, useClerk } from "@clerk/react";
-import { User, LogOut, ChevronDown, Users, Pencil, CheckCircle, ClipboardList } from "lucide-react";
+import { User, LogOut, ChevronDown, Users, Pencil, CheckCircle, ClipboardList, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { updateMe } from "@/lib/api";
 import RowerProfileDialog from "./RowerProfileDialog";
@@ -10,21 +10,24 @@ const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 interface UserMenuProps {
   role: string;
   displayName: string;
-  onProfileUpdate: (name: string, role: string) => void;
+  isCreator?: boolean;
+  creatorBadgeVisible?: boolean;
+  onProfileUpdate: (name: string, role: string, creatorBadgeVisible?: boolean) => void;
 }
 
-export default function UserMenu({ role, displayName, onProfileUpdate }: UserMenuProps) {
+export default function UserMenu({ role, displayName, isCreator = false, creatorBadgeVisible = false, onProfileUpdate }: UserMenuProps) {
   const { user } = useUser();
   const { signOut } = useClerk();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftName, setDraftName] = useState(displayName);
   const [draftRole, setDraftRole] = useState(role);
+  const [draftBadge, setDraftBadge] = useState(creatorBadgeVisible);
   const [saving, setSaving] = useState(false);
   const [showRowerProfile, setShowRowerProfile] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { setDraftName(displayName); setDraftRole(role); }, [displayName, role]);
+  useEffect(() => { setDraftName(displayName); setDraftRole(role); setDraftBadge(creatorBadgeVisible); }, [displayName, role, creatorBadgeVisible]);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -40,8 +43,12 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
   async function saveProfile() {
     setSaving(true);
     try {
-      const updated = await updateMe({ displayName: draftName.trim(), role: draftRole });
-      onProfileUpdate(updated.displayName, updated.role);
+      const updated = await updateMe({
+        displayName: draftName.trim(),
+        role: draftRole,
+        ...(isCreator ? { creatorBadgeVisible: draftBadge } : {}),
+      });
+      onProfileUpdate(updated.displayName, updated.role, updated.creatorBadgeVisible);
       setEditing(false);
     } finally {
       setSaving(false);
@@ -76,6 +83,12 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
                   {role === "coach" ? <Users className="h-3 w-3" /> : <User className="h-3 w-3" />}
                   {role === "coach" ? "Coach" : "Rower"}
                 </span>
+                {isCreator && creatorBadgeVisible && (
+                  <span className="mt-1.5 ml-1.5 inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
+                    <Sparkles className="h-3 w-3" />
+                    Creator of app
+                  </span>
+                )}
               </div>
               <button
                 onClick={() => setEditing(true)}
@@ -132,6 +145,28 @@ export default function UserMenu({ role, displayName, onProfileUpdate }: UserMen
                   ))}
                 </div>
               </div>
+              {isCreator && (
+                <div>
+                  <label className="text-xs text-muted-foreground font-medium block mb-1">Creator badge</label>
+                  <button
+                    type="button"
+                    onClick={() => setDraftBadge(v => !v)}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium border transition-colors ${
+                      draftBadge
+                        ? "bg-amber-50 dark:bg-amber-900/20 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
+                        : "bg-background border-border text-foreground hover:border-amber-400"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Show "Creator of app" label
+                    </span>
+                    <span className={`h-4 w-7 rounded-full relative transition-colors ${draftBadge ? "bg-amber-500" : "bg-muted"}`}>
+                      <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${draftBadge ? "left-3.5" : "left-0.5"}`} />
+                    </span>
+                  </button>
+                </div>
+              )}
               <div className="flex gap-2 pt-1">
                 <Button size="sm" className="flex-1 bg-sky-500 hover:bg-sky-600 text-white" onClick={saveProfile} disabled={saving}>
                   {saving ? "Saving…" : <><CheckCircle className="h-3.5 w-3.5 mr-1" /> Save</>}
