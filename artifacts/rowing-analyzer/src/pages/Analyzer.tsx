@@ -526,7 +526,7 @@ export default function Analyzer() {
         setSessions(prev => [...prev, newSession]);
         setActiveSessionId(newSession.id);
         setWorkoutDescription("");
-        toast({ title: "Session loaded", description: `${newSession.fileName} — ${(parsed.length / 1000).toFixed(0)}k data points` });
+        toast({ title: "Session loaded", description: newSession.fileName });
         if (isSignedIn) {
           saveSessionRef.current?.(newSession, "private").catch(() => {});
         }
