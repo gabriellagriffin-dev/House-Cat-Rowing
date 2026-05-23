@@ -1466,6 +1466,12 @@ export default function Analyzer() {
     // panel all read from this — compute once here so we don't re-scan the
     // points array multiple times per stats recompute.
     let nkDerived: ReturnType<typeof nkDeriveStats> = null;
+    // Device-truth rest gaps from NK per-stroke timestamps. When the gap
+    // between consecutive NK strokes exceeds NK_REST_GAP_S, that interval is
+    // unambiguously rest (no stroke was logged by the boat-mounted unit).
+    // Merged into the boat-sensor restSegments below, after the oar-rest
+    // union, so the rest tile reflects every reliable source.
+    let nkRestGaps: RestSegment[] = [];
     // Device-truth override: when NK SpeedCoach data is attached, prefer its
     // per-stroke totals / avg SPM over accelerometer peak detection. The NK
     // unit measures stroke count + cadence directly off the rower's catch, so
@@ -1479,6 +1485,24 @@ export default function Analyzer() {
         avgStrokeRate = nkDerived.avgSpm;
         strokeCountOverride = nkDerived.strokeCount;
         deviceOverrideApplied = true;
+      }
+      // Build NK rest gaps from per-stroke timestamps. We only do this for
+      // per-stroke files (totalStrokes ≈ points.length); per-second telemetry
+      // doesn't carry one-row-per-stroke timing, so the gap heuristic doesn't
+      // apply there. A gap of > 6 s between two NK strokes is rest — at a
+      // realistic low-rate of 14 spm a stroke cycle is ~4.3 s, so 6 s gives
+      // ~40 % headroom before classifying as rest.
+      const nk = activeSession.nkMeta;
+      const isPerStroke = nk.totalStrokes !== null && Math.abs(nk.totalStrokes - nk.points.length) <= 2;
+      if (isPerStroke && nk.points.length >= 2) {
+        const NK_REST_GAP_S = 6;
+        const inWin = nk.points.filter(p => p.time >= trimResult.appliedT0 && p.time <= trimResult.appliedT1);
+        for (let i = 1; i < inWin.length; i++) {
+          const gap = inWin[i].time - inWin[i - 1].time;
+          if (gap > NK_REST_GAP_S) {
+            nkRestGaps.push({ start: inWin[i - 1].time, end: inWin[i].time });
+          }
+        }
       }
     } else if (activeSession?.fitMeta?.avgCadence && activeSession.fitMeta.avgCadence > 0) {
       // FIT cadence as a softer prior — blend with accel estimate to reduce
@@ -1786,10 +1810,14 @@ export default function Analyzer() {
         const t1 = strokes[runStart + runCount - 1].time;
         if (t1 - t0 >= 3) oarRest.push({ start: t0, end: t1 });
       }
-      if (oarRest.length > 0) {
+      // NK device-truth rest gaps are unioned in alongside oar-rest; both are
+      // additive evidence on top of the boat-sensor accel pass. Including
+      // nkRestGaps here means the same downstream recompute handles all
+      // three sources in a single sort/merge pass.
+      if (oarRest.length > 0 || nkRestGaps.length > 0) {
         // Union with the existing boat-sensor rest segments, then sort + merge
         // overlaps so totals stay coherent.
-        const all = [...restSegments, ...oarRest].sort((a, b) => a.start - b.start);
+        const all = [...restSegments, ...oarRest, ...nkRestGaps].sort((a, b) => a.start - b.start);
         const merged: RestSegment[] = [];
         for (const seg of all) {
           if (merged.length > 0 && seg.start <= merged[merged.length - 1].end + REST_MERGE_GAP) {
@@ -4918,7 +4946,7 @@ export default function Analyzer() {
 
         {/* KPIs */}
         <div className="grid grid-cols-4 md:grid-cols-8 gap-3">
-          {[
+          {([
             { label: "Total",    value: formatDuration(stats.duration),              color: "text-primary" },
             { label: "Active",   value: formatDuration(stats.totalActiveTime),       color: "text-[hsl(var(--chart-3))]" },
             { label: "Rest",     value: formatDuration(stats.totalRestTime),         color: "text-muted-foreground",
@@ -4927,9 +4955,29 @@ export default function Analyzer() {
               sub: stats.strokeCountSource === "device" ? "from device"
                  : stats.strokeCountSource === "oar"    ? "oar reversals"
                  : undefined },
-            { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary" },
+            { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary",
+              sub: activeSession?.nkMeta ? "from NK" : undefined },
+            // Distance and Pace tiles only appear when NK SpeedCoach GPS data
+            // was attached — they're device-truth from the boat-mounted unit
+            // so we surface them in the headline row rather than buried in
+            // the NK panel below. Hidden entirely when no GPS source exists.
+            ...(stats.nkDistanceM && stats.nkDistanceM > 0 ? [{
+              label: "Distance",
+              value: `${(stats.nkDistanceM / 1000).toFixed(2)} km`,
+              color: "text-primary",
+              sub: stats.nkDistancePerStroke ? `${stats.nkDistancePerStroke.toFixed(1)} m/stroke · from NK` : "from NK",
+            }] : []),
+            ...(stats.nkAvgPer500s && stats.nkAvgPer500s > 0 ? [{
+              label: "Avg Pace",
+              value: (() => {
+                const p = stats.nkAvgPer500s; const m = Math.floor(p / 60); const s = Math.round(p % 60);
+                return `${m}:${String(s).padStart(2, "0")}/500m`;
+              })(),
+              color: "text-blue-500",
+              sub: "from NK",
+            }] : []),
             { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
-          ].map(({ label, value, color, sub }) => (
+          ] as { label: string; value: string; color: string; sub?: string }[]).map(({ label, value, color, sub }) => (
             <Card key={label} className="col-span-2 md:col-span-1">
               <CardContent className="p-4">
                 <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{label}</p>
