@@ -49,7 +49,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
 - **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
-- **Crew Rows tab**: organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Crew-mates must be on the same team.
+- **Team Rows tab** (internal id `crew`, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
 - User menu: display name + role (Rower / Coach) editable inline; rowers also get a **Rower profile** dialog (sweep + sculling experience levels, side preference, years rowing, height/weight, bio, and a list of teams/clubs they've rowed for with start/end years)
 
 ## User preferences

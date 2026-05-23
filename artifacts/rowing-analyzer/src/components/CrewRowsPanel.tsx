@@ -243,20 +243,20 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h2 className="text-lg font-semibold flex items-center gap-2">
-            <Users className="h-5 w-5 text-primary" /> Crew Rows
+            <Users className="h-5 w-5 text-primary" /> Team Rows
           </h2>
           <p className="text-sm text-muted-foreground">
-            Link sessions with crew-mates from the same boat to compare timing, catches, finishes, and crew sync.
+            Link sessions with team-mates from the same boat to compare timing, catches, finishes, and crew sync.
           </p>
         </div>
         <Button size="sm" onClick={() => setShowCreate(true)} disabled={!teamInfo}>
-          <Plus className="h-4 w-4 mr-1.5" /> New crew row
+          <Plus className="h-4 w-4 mr-1.5" /> New team row
         </Button>
       </div>
 
       {!teamInfo && (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">
-          Join a team first — crew-mates are picked from your team members.
+          Join a team first — team-mates are picked from your team members.
         </CardContent></Card>
       )}
 
@@ -270,7 +270,7 @@ export default function CrewRowsPanel({ myUserId, teamInfo, mySessions, formatDu
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : crewRows.length === 0 ? (
         <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
-          No crew rows yet. Create one and invite your crew-mates from your team to compare your data side-by-side.
+          No team rows yet. Create one and invite your team-mates to compare your data side-by-side.
         </CardContent></Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -356,7 +356,7 @@ function CreateCrewRowModal({
     <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-card rounded-xl shadow-lg w-full max-w-lg max-h-[90vh] overflow-auto p-5 space-y-4" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold">New crew row</h3>
+          <h3 className="text-base font-semibold">New team row</h3>
           <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
         </div>
         <div className="space-y-3">
@@ -383,7 +383,7 @@ function CreateCrewRowModal({
               className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
           </div>
           <div className="space-y-2">
-            <label className="text-xs font-medium text-muted-foreground">Invite crew-mates from your team</label>
+            <label className="text-xs font-medium text-muted-foreground">Invite team-mates from your team</label>
             {teammates.length === 0 ? (
               <p className="text-xs text-muted-foreground">No other team members. Invite people to your team first.</p>
             ) : (
@@ -425,7 +425,7 @@ function CreateCrewRowModal({
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
           <Button size="sm" onClick={submit} disabled={busy || !name.trim()}>
-            {busy ? "Creating…" : "Create crew row"}
+            {busy ? "Creating…" : "Create team row"}
           </Button>
         </div>
       </div>
@@ -534,7 +534,7 @@ function CrewRowDetail({
   };
 
   const doDelete = async () => {
-    if (!confirm("Delete this crew row? Members will lose access to the comparison.")) return;
+    if (!confirm("Delete this team row? Members will lose access to the comparison.")) return;
     try { await deleteCrewRow(id); onDeleted(); }
     catch (e) { setError((e as Error).message); }
   };
@@ -561,7 +561,7 @@ function CrewRowDetail({
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <Button variant="ghost" size="sm" onClick={onBack} className="mb-2">
-            <ChevronLeft className="h-4 w-4 mr-1" /> Back to crew rows
+            <ChevronLeft className="h-4 w-4 mr-1" /> Back to team rows
           </Button>
           <h2 className="text-lg font-semibold">{detail.crew.name}</h2>
           <p className="text-sm text-muted-foreground">
@@ -658,7 +658,7 @@ function CrewRowDetail({
         <Card><CardContent className="p-6 text-sm text-muted-foreground text-center">
           {memberWithSeries.length === 0
             ? "Comparison appears once at least two members have linked a saved session with charts."
-            : "Need at least one more crew-mate to link their session before the comparison appears."}
+            : "Need at least one more team-mate to link their session before the comparison appears."}
         </CardContent></Card>
       ) : (
         <>

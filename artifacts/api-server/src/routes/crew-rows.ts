@@ -43,7 +43,7 @@ router.get("/:id", requireAuth, async (req, res) => {
   const id = req.params.id as string;
   const [crew] = await db.select().from(crewRowsTable).where(eq(crewRowsTable.id, id));
   if (!crew) {
-    res.status(404).json({ error: "Crew row not found" });
+    res.status(404).json({ error: "Team row not found" });
     return;
   }
   const members = await db
@@ -53,7 +53,7 @@ router.get("/:id", requireAuth, async (req, res) => {
   // Authorize: must be organizer or one of the members
   const amMember = members.some(m => m.userId === userId);
   if (crew.createdBy !== userId && !amMember) {
-    res.status(403).json({ error: "Not authorized to view this crew row" });
+    res.status(403).json({ error: "Not authorized to view this team row" });
     return;
   }
   // Resolve users
@@ -140,7 +140,7 @@ router.post("/:id/invite", requireAuth, async (req, res) => {
   };
   const [crew] = await db.select().from(crewRowsTable).where(eq(crewRowsTable.id, id));
   if (!crew) {
-    res.status(404).json({ error: "Crew row not found" });
+    res.status(404).json({ error: "Team row not found" });
     return;
   }
   if (crew.createdBy !== userId) {
@@ -159,7 +159,7 @@ router.post("/:id/invite", requireAuth, async (req, res) => {
   // Enforce: invitee must share a team with the organizer (and crew row must have one).
   const [organizer] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, userId));
   if (!organizer?.teamId || target.teamId !== organizer.teamId) {
-    res.status(403).json({ error: "Crew-mates must be on your team" });
+    res.status(403).json({ error: "Team-mates must be on your team" });
     return;
   }
   // Reject duplicates
@@ -247,7 +247,7 @@ router.post("/:id/link-session", requireAuth, async (req, res) => {
     .from(crewRowMembersTable)
     .where(and(eq(crewRowMembersTable.crewRowId, id), eq(crewRowMembersTable.userId, userId)));
   if (!member) {
-    res.status(404).json({ error: "Not a member of this crew row" });
+    res.status(404).json({ error: "Not a member of this team row" });
     return;
   }
   if (sessionId) {
@@ -274,7 +274,7 @@ router.delete("/:id", requireAuth, async (req, res) => {
   const id = req.params.id as string;
   const [crew] = await db.select().from(crewRowsTable).where(eq(crewRowsTable.id, id));
   if (!crew) {
-    res.status(404).json({ error: "Crew row not found" });
+    res.status(404).json({ error: "Team row not found" });
     return;
   }
   if (crew.createdBy !== userId) {
@@ -293,7 +293,7 @@ router.delete("/:id/members/:memberUserId", requireAuth, async (req, res) => {
   const memberUserId = req.params.memberUserId as string;
   const [crew] = await db.select().from(crewRowsTable).where(eq(crewRowsTable.id, id));
   if (!crew) {
-    res.status(404).json({ error: "Crew row not found" });
+    res.status(404).json({ error: "Team row not found" });
     return;
   }
   if (crew.createdBy !== userId && memberUserId !== userId) {

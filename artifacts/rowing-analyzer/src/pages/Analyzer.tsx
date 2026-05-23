@@ -2931,7 +2931,7 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
-      { id: "crew"     as const, label: "Crew Rows" },
+      { id: "crew"     as const, label: "Team Rows" },
     ];
 
     return (
@@ -3017,8 +3017,8 @@ export default function Analyzer() {
                 />
               : <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
                   <Users className="h-10 w-10 text-muted-foreground/40" />
-                  <p className="font-semibold">Sign in to use crew rows</p>
-                  <p className="text-sm text-muted-foreground">Link sessions with your crew-mates to compare timing and crew sync.</p>
+                  <p className="font-semibold">Sign in to use team rows</p>
+                  <p className="text-sm text-muted-foreground">Link sessions with your team-mates to compare timing and crew sync.</p>
                 </div>
           )}
         </main>
