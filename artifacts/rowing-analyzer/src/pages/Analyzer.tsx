@@ -369,6 +369,7 @@ interface BoatConfig {
   hasBoatAccelerometer?: boolean;
   sensorForeAft: SensorForeAft;    // bow-stern axis position (incl. rigger mount points)
   sensorLateral: SensorLateral;    // port-starboard axis position
+  sensorSeat?: number;             // which seat's rigger the accelerometer is mounted on (1..N)
   // Oar accelerometers
   oarSensorMode?: OarSensorMode;   // "single" = one oar sensor (location from seat/side above)
                                    // "multiple" = list each {seat, side} explicitly
@@ -404,8 +405,9 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   speedSource: "none",
   weightUnit: "kg",
   hasBoatAccelerometer: true,
-  sensorForeAft: "center-fa",
+  sensorForeAft: "stern-rigger",
   sensorLateral: "center-lat",
+  sensorSeat: 1,
   oarSensorMode: "single",
   oarSensors: [],
 };
@@ -425,13 +427,19 @@ function boatConfigLabel(cfg: BoatConfig): string {
     ? ` · ${cfg.boatWeight ?? "?"}${wt} boat + ${cfg.rowerWeight ?? "?"}${wt} rower`
     : "";
   const faLabel =
-      cfg.sensorForeAft === "bow"          ? "bow-side"
-    : cfg.sensorForeAft === "bow-rigger"   ? "bow rigger"
-    : cfg.sensorForeAft === "stern"        ? "stern-side"
-    : cfg.sensorForeAft === "stern-rigger" ? "stern rigger"
+      cfg.sensorForeAft === "bow" || cfg.sensorForeAft === "bow-rigger"   ? "bow rigger"
+    : cfg.sensorForeAft === "stern-rigger" || cfg.sensorForeAft === "stern" ? "stern rigger"
     : "";
-  const latLabel = cfg.sensorLateral === "port" ? "port-side" : cfg.sensorLateral === "starboard" ? "starboard-side" : "";
-  const mountLabel = (faLabel || latLabel) ? ` · sensor: ${[faLabel, latLabel].filter(Boolean).join(", ") || "center"}` : "";
+  const latLabel = cfg.sensorLateral === "port" ? "port" : cfg.sensorLateral === "starboard" ? "starboard" : "centre";
+  const sensorSeats = bc?.seats ?? 1;
+  const sensorSeat = Math.min(cfg.sensorSeat ?? 1, sensorSeats);
+  const sensorSeatLabel = sensorSeats > 1
+    ? (sensorSeat === 1 ? "stroke seat"
+      : sensorSeat === sensorSeats ? "bow seat"
+      : `seat ${sensorSeat}`)
+    : "";
+  const mountParts = [faLabel, latLabel, sensorSeatLabel].filter(Boolean);
+  const mountLabel = mountParts.length ? ` · sensor: ${mountParts.join(", ")}` : "";
   const accelLabel = cfg.hasBoatAccelerometer === false ? " · no boat accel." : "";
   const oarCount = cfg.oarSensorMode === "multiple" ? (cfg.oarSensors?.length ?? 0) : 1;
   const oarLabel = cfg.oarSensorMode === "multiple" && oarCount > 0
@@ -547,6 +555,8 @@ export default function Analyzer() {
       // force sculling if single/double/quad
       side: info.forcedSide ?? (prev.side === "sculling" ? "port" : prev.side),
       scullingOar: info.forcedSide === "sculling" ? (prev.scullingOar ?? "port") : prev.scullingOar,
+      // clamp the boat-accelerometer seat to the new max
+      sensorSeat: Math.min(prev.sensorSeat ?? 1, info.seats),
       // drop oar-sensor entries that no longer exist in the new class
       oarSensors: (prev.oarSensors ?? [])
         .filter(o => o.seat >= 1 && o.seat <= info.seats)
@@ -1836,59 +1846,96 @@ export default function Analyzer() {
 
         {/* ── Boat accelerometer mounting position (only if Yes) ──────────── */}
         {(boatConfig.hasBoatAccelerometer ?? true) && (
-        <div className="border-t pt-4 space-y-3">
+        <div className="border-t pt-4 space-y-4">
           <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Boat accelerometer mounting position</p>
 
-          {/* Visual boat diagram */}
+          {(() => {
+            const riggerEnd: "bow-rigger" | "stern-rigger" =
+              boatConfig.sensorForeAft === "bow-rigger" || boatConfig.sensorForeAft === "bow"
+                ? "bow-rigger"
+                : "stern-rigger";
+            const seat = Math.min(boatConfig.sensorSeat ?? 1, activeBCInfo.seats);
+            return (
+              <div className="space-y-4">
+                {/* 1. Rigger end */}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">1. Rigger end</p>
+                  <p className="text-[11px] text-muted-foreground">Which end of the boat is the rigger on?</p>
+                  <div className="flex flex-wrap gap-2">
+                    {([
+                      { value: "bow-rigger",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
+                      { value: "stern-rigger", label: "Stern rigger", desc: "Rigger behind the rower (standard)" },
+                    ] as { value: SensorForeAft; label: string; desc: string }[]).map(opt => (
+                      <button key={opt.value}
+                        onClick={() => setBoatConfig(prev => ({ ...prev, sensorForeAft: opt.value }))}
+                        title={opt.desc}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          riggerEnd === opt.value
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-background border-border text-foreground hover:border-primary/60"
+                        }`}>
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 2. Lateral side */}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">2. Side</p>
+                  <p className="text-[11px] text-muted-foreground">Port, starboard, or centre-line of the hull.</p>
+                  <div className="flex flex-wrap gap-2">
+                    {([
+                      { value: "port",       label: "Port (left)" },
+                      { value: "center-lat", label: "Centre" },
+                      { value: "starboard",  label: "Starboard (right)" },
+                    ] as { value: SensorLateral; label: string }[]).map(opt => (
+                      <button key={opt.value}
+                        onClick={() => setBoatConfig(prev => ({ ...prev, sensorLateral: opt.value }))}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          boatConfig.sensorLateral === opt.value
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-background border-border text-foreground hover:border-primary/60"
+                        }`}>
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. Seat */}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-foreground">3. Seat</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Which seat the sensor's rigger belongs to — choices match the selected boat class
+                    ({activeBCInfo.seats} {activeBCInfo.seats === 1 ? "seat" : "seats"}).
+                  </p>
+                  {activeBCInfo.seats === 1 ? (
+                    <p className="text-xs italic text-muted-foreground">
+                      Singles have one seat — seat 1 is implied.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {SEAT_NAMES(activeBCInfo.seats).map(s => (
+                        <button key={s.value}
+                          onClick={() => setBoatConfig(prev => ({ ...prev, sensorSeat: s.value }))}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                            seat === s.value
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-background border-border text-foreground hover:border-primary/60"
+                          }`}>
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Mini diagram */}
           <div className="flex gap-6 flex-wrap items-start">
-
-            {/* Fore-aft (bow ↔ stern) */}
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">Fore / aft</p>
-              <div className="flex flex-col gap-1.5">
-                {([
-                  { value: "bow",          label: "Closer to bow" },
-                  { value: "bow-rigger",   label: "On bow rigger" },
-                  { value: "center-fa",    label: "Midship / center" },
-                  { value: "stern-rigger", label: "On stern rigger" },
-                  { value: "stern",        label: "Closer to stern" },
-                ] as { value: SensorForeAft; label: string }[]).map(opt => (
-                  <button key={opt.value}
-                    onClick={() => setBoatConfig(prev => ({ ...prev, sensorForeAft: opt.value }))}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors text-left ${
-                      boatConfig.sensorForeAft === opt.value
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "bg-background border-border text-foreground hover:border-primary/60"
-                    }`}>
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Lateral (port ↔ starboard) */}
-            <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">Port / starboard</p>
-              <div className="flex flex-col gap-1.5">
-                {([
-                  { value: "port",       label: "Port side (left)" },
-                  { value: "center-lat", label: "Centre-line" },
-                  { value: "starboard",  label: "Starboard side (right)" },
-                ] as { value: SensorLateral; label: string }[]).map(opt => (
-                  <button key={opt.value}
-                    onClick={() => setBoatConfig(prev => ({ ...prev, sensorLateral: opt.value }))}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors text-left ${
-                      boatConfig.sensorLateral === opt.value
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "bg-background border-border text-foreground hover:border-primary/60"
-                    }`}>
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Mini diagram */}
             <div className="flex flex-col items-center gap-1 select-none">
               <p className="text-xs text-muted-foreground mb-0.5">Preview</p>
               {/* viewBox wider to fit arrow + labels outside hull */}
@@ -1922,15 +1969,13 @@ export default function Analyzer() {
                 <circle cx="40" cy="130" r="3.5" fill="none" stroke="hsl(var(--muted-foreground))" strokeWidth="1" strokeDasharray="2,1" />
                 <circle cx="40" cy="50"  r="3.5" fill="none" stroke="hsl(var(--muted-foreground))" strokeWidth="1" strokeDasharray="2,1" />
 
-                {/* Sensor dot — moves with selection */}
+                {/* Sensor dot — moves with normalised rigger-end selection */}
                 <circle
                   cx={boatConfig.sensorLateral === "port" ? 30 : boatConfig.sensorLateral === "starboard" ? 50 : 40}
                   cy={
-                      boatConfig.sensorForeAft === "bow"          ? 42
-                    : boatConfig.sensorForeAft === "bow-rigger"   ? 60
-                    : boatConfig.sensorForeAft === "stern-rigger" ? 130
-                    : boatConfig.sensorForeAft === "stern"        ? 148
-                    : 90
+                    (boatConfig.sensorForeAft === "bow" || boatConfig.sensorForeAft === "bow-rigger")
+                      ? 60
+                      : 130
                   }
                   r="5"
                   fill="hsl(var(--primary))"
