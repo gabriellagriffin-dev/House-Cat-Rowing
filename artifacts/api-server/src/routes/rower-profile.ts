@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { eq, asc, and, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
-import { db, rowerProfilesTable, rowerTeamHistoryTable, teamMembersTable, usersTable } from "@workspace/db";
+import { db, rowerProfilesTable, rowerTeamHistoryTable, teamMembersTable, teamsTable, usersTable } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
@@ -198,6 +198,28 @@ router.get("/by-user/:userId", requireAuth, async (req, res) => {
     .where(eq(rowerTeamHistoryTable.userId, targetId))
     .orderBy(asc(rowerTeamHistoryTable.startYear));
 
+  // Verified current team memberships — joined from team_members + teams so the
+  // viewer can confirm the person's official affiliations and per-team role.
+  const memberRows = await db
+    .select({
+      teamId:    teamMembersTable.teamId,
+      role:      teamMembersTable.role,
+      joinedAt:  teamMembersTable.joinedAt,
+      teamName:  teamsTable.name,
+      createdBy: teamsTable.createdBy,
+    })
+    .from(teamMembersTable)
+    .innerJoin(teamsTable, eq(teamMembersTable.teamId, teamsTable.id))
+    .where(eq(teamMembersTable.userId, targetId))
+    .orderBy(asc(teamsTable.name));
+  const memberships = memberRows.map(r => ({
+    teamId:      r.teamId,
+    teamName:    r.teamName,
+    role:        r.role === "rower" ? "athlete" : r.role,
+    isHeadCoach: r.createdBy === targetId,
+    joinedAt:    r.joinedAt,
+  }));
+
   res.json({
     account: {
       clerkUserId: account.clerkUserId,
@@ -208,6 +230,7 @@ router.get("/by-user/:userId", requireAuth, async (req, res) => {
     },
     profile: publicProfile,
     history,
+    memberships,
   });
 });
 

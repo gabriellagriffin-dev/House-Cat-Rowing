@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X, Loader2, User as UserIcon, Users as UsersIcon, Sparkles } from "lucide-react";
+import { X, Loader2, User as UserIcon, Users as UsersIcon, Sparkles, Crown, ShieldCheck } from "lucide-react";
 import { getPublicRowerProfile, type ApiPublicProfile } from "@/lib/api";
 
 interface Props { userId: string; onClose: () => void }
@@ -90,10 +90,47 @@ export default function TeammateProfileDialog({ userId, onClose }: Props) {
                 </div>
               )}
 
+              {/* Verified current memberships — pulled from team_members on the server,
+                  not user-entered, so they can be trusted as official identity. */}
               <div>
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1 flex items-center gap-1.5"><UsersIcon className="h-3 w-3" /> Teams & clubs</p>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1 flex items-center gap-1.5">
+                  <ShieldCheck className="h-3 w-3 text-emerald-600" /> Verified team memberships
+                </p>
+                {data.memberships.length === 0 ? (
+                  <p className="text-xs text-muted-foreground italic">Not currently a member of any team.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {data.memberships.map(m => (
+                      <li key={m.teamId} className="flex items-center gap-2 text-sm border rounded-lg bg-background px-3 py-1.5">
+                        <span className="font-medium flex-1 truncate">{m.teamName}</span>
+                        {m.isHeadCoach ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40">
+                            <Crown className="h-2.5 w-2.5" /> Head coach
+                          </span>
+                        ) : m.role === "coach" ? (
+                          <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/30">
+                            Coach
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                            Athlete
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="mt-1 text-[10px] text-muted-foreground italic flex items-center gap-1">
+                  <ShieldCheck className="h-2.5 w-2.5 text-emerald-600" /> Verified by House Cat Rowing — assigned by each team's head coach.
+                </p>
+              </div>
+
+              {/* Self-reported rowing history (clubs / past teams). Distinguished
+                  from the verified list above so viewers know it's user-entered. */}
+              <div>
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1 flex items-center gap-1.5"><UsersIcon className="h-3 w-3" /> Rowing history (self-reported)</p>
                 {data.history.length === 0 ? (
-                  <p className="text-xs text-muted-foreground italic">No teams listed.</p>
+                  <p className="text-xs text-muted-foreground italic">No history listed.</p>
                 ) : (
                   <ul className="space-y-1">
                     {data.history.map(h => (

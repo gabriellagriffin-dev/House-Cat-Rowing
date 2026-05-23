@@ -179,10 +179,18 @@ export interface ApiRowerProfile {
   tagline: string;             // short line under the avatar — public
   updatedAt: string;
 }
+export interface ApiPublicMembership {
+  teamId: string;
+  teamName: string;
+  role: string;          // "coach" | "athlete"
+  isHeadCoach: boolean;  // true if this user is the team creator
+  joinedAt: string;
+}
 export interface ApiPublicProfile {
   account: { clerkUserId: string; displayName: string; role: string; isCreator: boolean; creatorBadgeVisible: boolean };
   profile: ApiRowerProfile;
   history: ApiRowerTeamHistory[];
+  memberships: ApiPublicMembership[];
 }
 export const getPublicRowerProfile = (userId: string): Promise<ApiPublicProfile> =>
   apiFetch(`/users/me/rower-profile/by-user/${encodeURIComponent(userId)}`);
