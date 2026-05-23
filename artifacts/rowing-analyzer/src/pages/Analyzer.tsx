@@ -23,6 +23,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import UserMenu from "@/components/UserMenu";
 import TeamPanel from "@/components/TeamPanel";
 import CrewRowsPanel from "@/components/CrewRowsPanel";
+import LiveRowPanel from "@/components/LiveRowPanel";
 import {
   loadLastBoatConfig, saveLastBoatConfig,
   listBoatPresets, saveBoatPreset, deleteBoatPreset, getBoatPreset, presetExists,
@@ -537,7 +538,7 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team" | "crew">("upload");
+  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team" | "crew" | "live">("upload");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
@@ -2950,6 +2951,7 @@ export default function Analyzer() {
     const tabs = [
       { id: "workouts" as const, label: "Workouts",            count: localSessions.length },
       { id: "upload"   as const, label: "Upload" },
+      { id: "live"     as const, label: "Live Row" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
@@ -3001,6 +3003,17 @@ export default function Analyzer() {
         <main className="container mx-auto px-4 py-8">
           {activeTab === "workouts" && WorkoutsTab}
           {activeTab === "upload"   && UploadTab}
+          {activeTab === "live"     && (
+            <LiveRowPanel
+              boatConfig={boatConfig}
+              onSaveRecording={rec => {
+                toast({
+                  title: "Live row captured",
+                  description: `Saved a JSON file with ${rec.packets.length.toLocaleString()} packets from ${rec.devices.length} device(s) over ${Math.round(rec.durationMs / 1000)}s. Decoding into a full session will land in a follow-up.`,
+                });
+              }}
+            />
+          )}
           {activeTab === "trends"   && TrendsTab}
           {activeTab === "past"     && PastWorkoutsTab}
           {activeTab === "team" && (

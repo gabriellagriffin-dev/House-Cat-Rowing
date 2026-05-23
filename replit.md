@@ -30,6 +30,8 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - `artifacts/rowing-analyzer/src/lib/boatConfigStorage.ts` — localStorage helpers for last-used boat config + named presets
 - `artifacts/rowing-analyzer/src/components/CrewRowsPanel.tsx` — crew row create/invite + comparison view (KPIs, overlay charts, sync score)
 - `artifacts/rowing-analyzer/src/components/RowerProfileDialog.tsx` — rower profile modal (experience, side pref, team history)
+- `artifacts/rowing-analyzer/src/components/LiveRowPanel.tsx` — Live Row tab: pairs Bluetooth sensors per boat-config slot, records raw packets, downloads capture as JSON
+- `artifacts/rowing-analyzer/src/lib/liveBluetooth.ts` — Web Bluetooth helpers (feature detect, picker, auto-subscribe to notify/indicate chars, byte/numeric parsing)
 - `artifacts/api-server/src/routes/` — Express routes (users, rower-profile, teams, sessions, crew-rows, health)
 - `artifacts/api-server/src/middlewares/` — Clerk auth middleware + requireAuth
 - `lib/db/src/schema/` — Drizzle tables: users, teams, sessions, crewRows + crewRowMembers, rowerProfiles + rowerTeamHistory
@@ -49,6 +51,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
 - **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
+- **Live Row tab**: pairs Bluetooth boat/oar/stroke-coach sensors via Web Bluetooth (Chrome/Edge/Opera only; Safari/iOS fallback message), shows live packet count + hex/numeric preview per device slot derived from the active boat config; Start/Stop recording downloads a JSON capture (`live-row-<iso>.json`) and emits a toast — protocol decoding to a full session is a follow-up
 - **Team Rows tab** (internal id `crew`, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
 - User menu: display name + role (Rower / Coach) editable inline; rowers also get a **Rower profile** dialog (sweep + sculling experience levels, side preference, years rowing, height/weight, bio, and a list of teams/clubs they've rowed for with start/end years)
 
