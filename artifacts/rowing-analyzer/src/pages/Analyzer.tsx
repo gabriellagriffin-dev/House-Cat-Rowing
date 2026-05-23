@@ -10,6 +10,7 @@ import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, AreaChart, Area, Legend, ScatterChart,
   Scatter, ReferenceLine, ReferenceArea, ComposedChart, Bar,
+  BarChart, Cell,
 } from "recharts";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -372,6 +373,8 @@ interface SessionRecord {
   fitMeta?: FitMeta;
   /** True when this record was loaded from the account (summary only — no raw data). */
   fromAccount?: boolean;
+  /** ISO date string — populated for fromAccount sessions. */
+  createdAt?: string;
   summary: {
     duration: number;
     strokeCount: number;
@@ -404,7 +407,10 @@ export default function Analyzer() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [boatConfig, setBoatConfig]           = useState<BoatConfig>(DEFAULT_BOAT_CONFIG);
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "team">("upload");
+  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team">("upload");
+  // Symmetry time-window filter (MM:SS strings, empty = full session)
+  const [symWindowStart, setSymWindowStart]   = useState("");
+  const [symWindowEnd, setSymWindowEnd]       = useState("");
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
 
@@ -1058,6 +1064,7 @@ export default function Analyzer() {
               deviceLabels: ["Sensor 1", "Sensor 2"] as [string, string],
               boatConfig: (s.boatConfig as BoatConfig) ?? DEFAULT_BOAT_CONFIG,
               fromAccount: true,
+              createdAt: s.createdAt,
               summary: s.summary,
             }));
           // Put account sessions before any locally-uploaded ones in this tab
@@ -1593,30 +1600,146 @@ export default function Analyzer() {
     };
 
     // ── Tab content definitions ───────────────────────────────────────────────
+    const localSessions = sessions.filter(s => !s.fromAccount);
+    const pastSessions  = sessions.filter(s =>  s.fromAccount);
 
     const WorkoutsTab = (
       <div className="space-y-6">
-        {sessions.length === 0 ? (
+        {localSessions.length === 0 ? (
           <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
             <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
               <Activity className="h-8 w-8 text-muted-foreground" />
             </div>
             <div>
-              <p className="font-semibold text-foreground">No workouts yet</p>
-              <p className="text-sm text-muted-foreground mt-1">Upload your first session to get started.</p>
+              <p className="font-semibold text-foreground">No workouts this session</p>
+              <p className="text-sm text-muted-foreground mt-1">Upload a file to start analysing. Previously saved sessions appear in Past Workouts.</p>
+            </div>
+            <div className="flex gap-2 flex-wrap justify-center">
+              <Button onClick={() => setActiveTab("upload")}><UploadCloud className="h-4 w-4 mr-2" /> Upload Workout</Button>
+              {isSignedIn && <Button variant="outline" onClick={() => setActiveTab("past")}><CloudCheck className="h-4 w-4 mr-2" /> Past Workouts</Button>}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">{localSessions.length} workout{localSessions.length !== 1 ? "s" : ""} this session</h2>
+              <Button variant="outline" size="sm" onClick={() => setActiveTab("upload")}>
+                <UploadCloud className="h-4 w-4 mr-2" /> Add Workout
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {localSessions.map(s => <SessionCard key={s.id} s={s} />)}
+            </div>
+          </>
+        )}
+      </div>
+    );
+
+    // ── Past Workouts tab ─────────────────────────────────────────────────────
+    const PastWorkoutsTab = (
+      <div className="space-y-6">
+        {!isSignedIn ? (
+          <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
+            <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
+              <Cloud className="h-8 w-8 text-muted-foreground" />
+            </div>
+            <p className="font-semibold text-foreground">Sign in to see your history</p>
+            <p className="text-sm text-muted-foreground">Past workouts are saved to your account and available across all devices.</p>
+          </div>
+        ) : pastSessions.length === 0 ? (
+          <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
+            <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
+              <CloudCheck className="h-8 w-8 text-muted-foreground" />
+            </div>
+            <div>
+              <p className="font-semibold text-foreground">No saved workouts yet</p>
+              <p className="text-sm text-muted-foreground mt-1">Upload a session and save it to your account — it will appear here on every visit.</p>
             </div>
             <Button onClick={() => setActiveTab("upload")}><UploadCloud className="h-4 w-4 mr-2" /> Upload Workout</Button>
           </div>
         ) : (
           <>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">{sessions.length} workout{sessions.length !== 1 ? "s" : ""}</h2>
+              <div>
+                <h2 className="text-lg font-semibold">{pastSessions.length} saved workout{pastSessions.length !== 1 ? "s" : ""}</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">Re-upload a file to view its full analysis. Summaries are always shown below.</p>
+              </div>
               <Button variant="outline" size="sm" onClick={() => setActiveTab("upload")}>
-                <UploadCloud className="h-4 w-4 mr-2" /> Add Workout
+                <UploadCloud className="h-4 w-4 mr-2" /> Upload New
               </Button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {sessions.map(s => <SessionCard key={s.id} s={s} />)}
+              {pastSessions.map(s => {
+                const dateStr = s.createdAt
+                  ? new Date(s.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+                  : null;
+                return (
+                  <Card key={s.id} className="flex flex-col">
+                    <CardHeader className="pb-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <CardTitle className="text-sm font-semibold truncate">
+                          {s.fileName.replace(/\.[^/.]+$/, "")}
+                        </CardTitle>
+                        <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
+                          onClick={() => removeSession(s.id)}>
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      {dateStr && <p className="text-xs text-muted-foreground">{dateStr}</p>}
+                      {s.description && (
+                        <p className="text-xs text-muted-foreground italic leading-relaxed line-clamp-2 border-l-2 border-primary/30 pl-2 mt-1">
+                          {s.description}
+                        </p>
+                      )}
+                    </CardHeader>
+                    <CardContent className="pt-0 flex-1">
+                      <div className="grid grid-cols-3 gap-2 text-center mt-1">
+                        <div>
+                          <p className="text-xs text-muted-foreground uppercase tracking-wide">Duration</p>
+                          <p className="font-bold text-primary text-sm mt-0.5">{formatDuration(s.summary.duration)}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground uppercase tracking-wide">Strokes</p>
+                          <p className="font-bold text-primary text-sm mt-0.5">{s.summary.strokeCount.toLocaleString()}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground uppercase tracking-wide">Avg Rate</p>
+                          <p className="font-bold text-primary text-sm mt-0.5">{s.summary.avgRate.toFixed(1)} spm</p>
+                        </div>
+                      </div>
+                      <div className="mt-3 pt-3 border-t flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
+                          <CloudCheck className="h-3 w-3" /> Saved
+                        </span>
+                        {/* Visibility badge */}
+                        {sessionVisibility.has(s.id) && (
+                          <span className={`text-xs font-medium flex items-center gap-1 ${
+                            sessionVisibility.get(s.id) === "team"
+                              ? "text-green-600 dark:text-green-400"
+                              : "text-muted-foreground"
+                          }`}>
+                            {sessionVisibility.get(s.id) === "team"
+                              ? <><Globe className="h-3 w-3" /> Team</>
+                              : <><Lock className="h-3 w-3" /> Private</>
+                            }
+                          </span>
+                        )}
+                      </div>
+                      <label className="mt-2 relative flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer w-fit">
+                        <input type="file" accept=".xlsx,.xls,.csv,.fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                          onChange={ev => {
+                            const f = ev.target.files?.[0];
+                            if (!f) return;
+                            ev.target.value = "";
+                            setSessions(prev => prev.filter(x => x.id !== s.id));
+                            setActiveTab("upload");
+                          }} />
+                        <UploadCloud className="h-3.5 w-3.5" /> Re-upload to analyse
+                      </label>
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </div>
           </>
         )}
@@ -1809,9 +1932,10 @@ export default function Analyzer() {
 
     // ── Tab bar shell ─────────────────────────────────────────────────────────
     const tabs = [
-      { id: "workouts" as const, label: "Workouts", count: sessions.length },
+      { id: "workouts" as const, label: "Workouts",            count: localSessions.length },
       { id: "upload"   as const, label: "Upload" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
+      { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
     ];
 
@@ -1861,6 +1985,7 @@ export default function Analyzer() {
           {activeTab === "workouts" && WorkoutsTab}
           {activeTab === "upload"   && UploadTab}
           {activeTab === "trends"   && TrendsTab}
+          {activeTab === "past"     && PastWorkoutsTab}
           {activeTab === "team" && (
             isSignedIn
               ? <TeamPanel
@@ -2604,55 +2729,211 @@ export default function Analyzer() {
         </div>
 
         {/* ── Symmetry Over Time ── */}
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Boat/Oar Symmetry Per Stroke</CardTitle>
-            <CardDescription>
-              Per-stroke balance between {label1} and {label2}. Orange trend line shows drift over session.
-              {stats.symTrendPct < -5 ? ` Symmetry declined ${Math.abs(stats.symTrendPct).toFixed(1)} pp — technique may deteriorate under fatigue.` :
-               stats.symTrendPct >  5 ? ` Symmetry improved ${stats.symTrendPct.toFixed(1)} pp over the session.` :
-                                         ""}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[240px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={stats.symByStroke} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis
-                    dataKey="time" type="number" domain={["dataMin","dataMax"]}
-                    tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
-                    label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
-                    domain={[0, 100]}
-                    label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
-                  />
-                  <Tooltip
-                    contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
-                    formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]}
-                  />
-                  {stats.restSegments.map((seg, i) => (
-                    <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
-                  ))}
-                  {stats.drillSegments.map((seg, i) => (
-                    <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
-                  ))}
-                  <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
-                  <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.5} />
-                  <Scatter dataKey="symmetry" name="symmetry" fill={CHART_COLORS.purple} fillOpacity={0.3} isAnimationActive={false} />
-                  <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 85% (good)</span>
-              <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 70% (threshold)</span>
-            </div>
-          </CardContent>
-        </Card>
+        {(() => {
+          // Parse MM:SS or SS string → seconds
+          const parseMmSs = (s: string): number | null => {
+            if (!s.trim()) return null;
+            const parts = s.trim().split(":");
+            if (parts.length === 2) {
+              const m = parseInt(parts[0], 10), sec = parseFloat(parts[1]);
+              if (isNaN(m) || isNaN(sec)) return null;
+              return m * 60 + sec;
+            }
+            const sec = parseFloat(s);
+            return isNaN(sec) ? null : sec;
+          };
+          const winStart = parseMmSs(symWindowStart);
+          const winEnd   = parseMmSs(symWindowEnd);
+          const hasWindow = winStart !== null || winEnd !== null;
+          const wStart = winStart ?? 0;
+          const wEnd   = winEnd   ?? stats.duration;
+
+          const windowStrokes = hasWindow
+            ? stats.strokes.filter(s => s.time >= wStart && s.time <= wEnd)
+            : stats.strokes;
+          const windowAvgSym = windowStrokes.length > 0
+            ? meanOf(windowStrokes.map(s => s.symmetry * 100))
+            : null;
+
+          // Rate buckets for the symmetry-by-rate chart
+          const RATE_BUCKETS = [
+            { label: "<18",   min: 0,   max: 18 },
+            { label: "18–20", min: 18,  max: 20 },
+            { label: "20–22", min: 20,  max: 22 },
+            { label: "22–24", min: 22,  max: 24 },
+            { label: "24–26", min: 24,  max: 26 },
+            { label: "≥26",   min: 26,  max: Infinity },
+          ];
+          const rateSymData = RATE_BUCKETS
+            .map(b => {
+              const bucket = stats.strokes.filter(s => s.instantSpm >= b.min && s.instantSpm < b.max);
+              if (bucket.length === 0) return null;
+              const avg = meanOf(bucket.map(s => s.symmetry * 100));
+              return { rate: b.label, avgSym: Math.round(avg * 10) / 10, count: bucket.length, delta: avg - stats.avgSymmetry };
+            })
+            .filter(Boolean) as { rate: string; avgSym: number; count: number; delta: number }[];
+
+          return (
+            <>
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base">Boat/Oar Symmetry Per Stroke</CardTitle>
+                  <CardDescription>
+                    Per-stroke balance between {label1} and {label2}. Orange trend line shows drift over session.
+                    {stats.symTrendPct < -5 ? ` Symmetry declined ${Math.abs(stats.symTrendPct).toFixed(1)} pp — technique may deteriorate under fatigue.` :
+                     stats.symTrendPct >  5 ? ` Symmetry improved ${stats.symTrendPct.toFixed(1)} pp over the session.` :
+                                               ""}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-[240px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart data={stats.symByStroke} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                        <XAxis
+                          dataKey="time" type="number" domain={["dataMin","dataMax"]}
+                          tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                          label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                          domain={[0, 100]}
+                          label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                        />
+                        <Tooltip
+                          contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                          labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                          formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]}
+                        />
+                        {stats.restSegments.map((seg, i) => (
+                          <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />
+                        ))}
+                        {stats.drillSegments.map((seg, i) => (
+                          <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />
+                        ))}
+                        {hasWindow && (
+                          <ReferenceArea x1={wStart} x2={wEnd} fill="hsl(var(--primary))" fillOpacity={0.08} stroke="hsl(var(--primary))" strokeOpacity={0.4} strokeDasharray="4 3" />
+                        )}
+                        <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
+                        <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.5} />
+                        <Scatter dataKey="symmetry" name="symmetry" fill={CHART_COLORS.purple} fillOpacity={0.3} isAnimationActive={false} />
+                        <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-green-500" /> 85% (good)</span>
+                    <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-orange-500" /> 70% (threshold)</span>
+                  </div>
+
+                  {/* Time-window filter */}
+                  <div className="mt-4 pt-4 border-t">
+                    <p className="text-xs font-medium text-foreground mb-2">Analyse a time window</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="flex items-center gap-1.5">
+                        <label className="text-xs text-muted-foreground w-8">From</label>
+                        <input
+                          type="text" placeholder="0:00"
+                          value={symWindowStart}
+                          onChange={e => setSymWindowStart(e.target.value)}
+                          className="w-20 text-xs border border-border rounded px-2 py-1 bg-background text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <label className="text-xs text-muted-foreground w-4">To</label>
+                        <input
+                          type="text" placeholder={formatTime(stats.duration)}
+                          value={symWindowEnd}
+                          onChange={e => setSymWindowEnd(e.target.value)}
+                          className="w-20 text-xs border border-border rounded px-2 py-1 bg-background text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        />
+                      </div>
+                      {hasWindow && (
+                        <button
+                          onClick={() => { setSymWindowStart(""); setSymWindowEnd(""); }}
+                          className="text-xs text-muted-foreground hover:text-foreground underline">
+                          Clear
+                        </button>
+                      )}
+                      {hasWindow && windowAvgSym !== null && (
+                        <div className="flex items-center gap-2 ml-auto bg-muted/50 rounded-lg px-3 py-1.5">
+                          <span className="text-xs text-muted-foreground">{windowStrokes.length} strokes · Avg symmetry:</span>
+                          <span className={`text-sm font-bold ${
+                            windowAvgSym >= 85 ? "text-green-600 dark:text-green-400" :
+                            windowAvgSym >= 70 ? "text-orange-500" : "text-red-500"
+                          }`}>{windowAvgSym.toFixed(1)}%</span>
+                          <span className={`text-xs font-medium ${
+                            windowAvgSym - stats.avgSymmetry > 1 ? "text-green-600 dark:text-green-400" :
+                            windowAvgSym - stats.avgSymmetry < -1 ? "text-red-500" : "text-muted-foreground"
+                          }`}>
+                            ({windowAvgSym - stats.avgSymmetry > 0 ? "+" : ""}{(windowAvgSym - stats.avgSymmetry).toFixed(1)} pp vs session)
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1.5">Enter times as MM:SS (e.g. 4:30). The selected range highlights on the chart above.</p>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* ── Symmetry by Stroke Rate ── */}
+              {rateSymData.length >= 2 && (
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-base">Symmetry by Stroke Rate</CardTitle>
+                    <CardDescription>
+                      Average boat/oar balance at each rate range. Shows whether higher rates compromise your balance.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="h-[220px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={rateSymData} margin={{ top: 5, right: 16, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                          <XAxis dataKey="rate" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                            label={{ value: "Stroke rate (spm)", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                            label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
+                          <Tooltip
+                            contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                            formatter={(v: number, _n: string, entry) => [
+                              `${v.toFixed(1)}%  (${(entry.payload as { count: number }).count} strokes)`,
+                              "Avg symmetry"
+                            ]}
+                          />
+                          <ReferenceLine y={stats.avgSymmetry} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7}
+                            label={{ value: `Session avg ${stats.avgSymmetry.toFixed(0)}%`, position: "insideTopLeft", fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
+                          <ReferenceLine y={85} stroke={CHART_COLORS.green} strokeDasharray="5 3" strokeOpacity={0.5} />
+                          <Bar dataKey="avgSym" name="avgSym" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                            {rateSymData.map((entry, i) => (
+                              <Cell key={i}
+                                fill={entry.avgSym >= 85 ? CHART_COLORS.green : entry.avgSym >= 70 ? CHART_COLORS.orange : CHART_COLORS.red}
+                                fillOpacity={0.8}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {rateSymData.map(b => (
+                        <div key={b.rate} className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
+                          <span className="font-medium text-foreground">{b.rate} spm</span>
+                          <span className={`font-bold ${b.avgSym >= 85 ? "text-green-600 dark:text-green-400" : b.avgSym >= 70 ? "text-orange-500" : "text-red-500"}`}>
+                            {b.avgSym.toFixed(1)}%
+                          </span>
+                          <span className={`text-[10px] ${b.delta > 1 ? "text-green-600 dark:text-green-400" : b.delta < -1 ? "text-red-500" : "text-muted-foreground"}`}>
+                            {b.delta > 0 ? "+" : ""}{b.delta.toFixed(1)} pp
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          );
+        })()}
 
         {/* ── Catch & Finish Angles Over Time ── */}
         {stats.strokes.some(s => s.arcDeg > 0) && (
