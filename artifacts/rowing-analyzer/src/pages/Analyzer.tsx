@@ -306,6 +306,10 @@ interface BoatConfig {
   // Boat accelerometer mounting position
   sensorForeAft: SensorForeAft;   // bow-stern axis position
   sensorLateral: SensorLateral;   // port-starboard axis position
+  // Oar & rigging (optional — used for stroke-length conversion and notes)
+  oarLength?: number;             // total oar length (cm)
+  inboardCm?: number;             // button-to-handle-end (cm) — drives stroke length
+  spanCm?: number;                // pin-to-pin (sculling) or pin-to-centreline × 2 (sweep) (cm)
 }
 
 const BOAT_CLASSES: { value: BoatClass; label: string; seats: number; forcedSide?: RowingSide }[] = [
@@ -779,9 +783,12 @@ export default function Analyzer() {
     }
 
     // ── Stroke length (handle travel during drive) ──────────────────────────
-    // stroke_length_m = arc_radians × inboard_metres. Inboard = button-to-grip
-    // distance; using typical defaults (sculling 0.88 m, sweep 1.14 m).
-    const INBOARD_M = boatConfig.side === "sculling" ? 0.88 : 1.14;
+    // stroke_length_m = arc_radians × inboard_metres. Use the user-supplied
+    // inboard from boat config when set; otherwise fall back to defaults
+    // (sculling 0.88 m, sweep 1.14 m).
+    const INBOARD_M = (boatConfig.inboardCm && boatConfig.inboardCm > 0)
+      ? boatConfig.inboardCm / 100
+      : (boatConfig.side === "sculling" ? 0.88 : 1.14);
     for (const s of strokes) {
       s.strokeLength = s.arcDeg > 0
         ? Math.round((s.arcDeg * Math.PI / 180) * INBOARD_M * 100) / 100
@@ -1089,7 +1096,7 @@ export default function Analyzer() {
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
       inboardM: INBOARD_M,
     };
-  }, [data]);
+  }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm]);
 
   const chartData   = useMemo(() => data ? downsample(data, MAX_CHART_POINTS) : [], [data]);
   const scatterData = useMemo(() => {
@@ -1332,6 +1339,66 @@ export default function Analyzer() {
               />
               <span className="text-xs text-muted-foreground">NK SpeedCoach calibration constant</span>
             </div>
+          )}
+        </div>
+
+        {/* ── Oar & rigging ─────────────────────────────────────────────────── */}
+        <div className="border-t pt-4 space-y-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Oar &amp; rigging</p>
+            <p className="text-[11px] text-muted-foreground">
+              All in cm · used for stroke-length conversion
+              {boatConfig.side === "sculling"
+                ? " · typical sculling: oar 285–290, inboard 88, span 158–160"
+                : " · typical sweep: oar 370–376, inboard 114–116, spread 84–86"}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">Oar length (cm)</label>
+              <input
+                type="number"
+                min={150} max={500} step={0.5}
+                placeholder={boatConfig.side === "sculling" ? "e.g. 288" : "e.g. 374"}
+                value={boatConfig.oarLength ?? ""}
+                onChange={e => setBoatConfig(prev => ({ ...prev, oarLength: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">Inboard (cm)</label>
+              <input
+                type="number"
+                min={50} max={150} step={0.5}
+                placeholder={boatConfig.side === "sculling" ? "default 88" : "default 114"}
+                value={boatConfig.inboardCm ?? ""}
+                onChange={e => setBoatConfig(prev => ({ ...prev, inboardCm: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+              <p className="text-[10px] text-muted-foreground">Button-to-handle-end · drives Avg Stroke Length</p>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">
+                {boatConfig.side === "sculling" ? "Span (cm)" : "Spread (cm)"}
+              </label>
+              <input
+                type="number"
+                min={40} max={200} step={0.5}
+                placeholder={boatConfig.side === "sculling" ? "e.g. 159" : "e.g. 85"}
+                value={boatConfig.spanCm ?? ""}
+                onChange={e => setBoatConfig(prev => ({ ...prev, spanCm: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+              <p className="text-[10px] text-muted-foreground">
+                {boatConfig.side === "sculling" ? "Pin-to-pin" : "Pin to boat centreline"}
+              </p>
+            </div>
+          </div>
+          {boatConfig.oarLength && boatConfig.inboardCm && boatConfig.oarLength > boatConfig.inboardCm && (
+            <p className="text-[11px] text-muted-foreground">
+              Outboard = {(boatConfig.oarLength - boatConfig.inboardCm).toFixed(1)} cm
+              · gearing ratio {(boatConfig.oarLength / boatConfig.inboardCm - 1).toFixed(2)}
+            </p>
           )}
         </div>
 
