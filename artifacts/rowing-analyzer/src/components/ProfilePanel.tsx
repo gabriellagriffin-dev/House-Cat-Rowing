@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon } from "lucide-react";
+import { Loader2, CheckCircle, Plus, Trash2, User as UserIcon, Sparkles, Users as UsersIcon, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   getRowerProfile, updateRowerProfile,
@@ -14,6 +14,15 @@ const SIDES = [
   { value: "starboard", label: "Starboard (rower's left)" },
   { value: "either",    label: "Either / both" },
   { value: "n/a",       label: "Sculling only" },
+] as const;
+const SEX_OPTIONS = [
+  { value: "",                  label: "—" },
+  { value: "female",            label: "Female" },
+  { value: "male",              label: "Male" },
+  { value: "nonbinary",         label: "Non-binary" },
+  { value: "intersex",          label: "Intersex" },
+  { value: "other",             label: "Other" },
+  { value: "prefer-not-to-say", label: "Prefer not to say" },
 ] as const;
 const DISCIPLINES = [
   { value: "sweep",    label: "Sweep" },
@@ -87,6 +96,7 @@ export default function ProfilePanel({ accountUser, onAccountUpdate }: Props) {
         age:             profile.age,
         pronouns:        profile.pronouns,
         discipline:      profile.discipline,
+        sex:             profile.sex,
       });
       setProfile(saved);
       setSavedFlash(true);
@@ -164,6 +174,22 @@ export default function ProfilePanel({ accountUser, onAccountUpdate }: Props) {
               value={profile.yearsRowing ?? ""}
               onChange={e => upd({ yearsRowing: e.target.value ? Number(e.target.value) : null })}
               className="w-full text-sm border rounded-lg px-3 py-1.5 bg-background" placeholder="—" />
+          </Field>
+        </div>
+      </div>
+
+      {/* ── Private (only you can see) ──────────────────────────── */}
+      <div className="rounded-xl border border-amber-300/60 dark:border-amber-700/50 bg-amber-50/40 dark:bg-amber-900/10 p-4 shadow-sm space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold flex items-center gap-2"><Lock className="h-4 w-4 text-amber-600 dark:text-amber-400" /> Private information</h3>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Only you can see these fields. Teammates and coaches never receive them from the server.</p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Sex">
+            <select value={profile.sex} onChange={e => upd({ sex: e.target.value })}
+              className="w-full text-sm border rounded-lg px-3 py-1.5 bg-background">
+              {SEX_OPTIONS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+            </select>
           </Field>
           <Field label="Height (cm)">
             <input type="number" min={0} max={250}

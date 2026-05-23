@@ -17,6 +17,8 @@ export const rowerProfilesTable = pgTable("rower_profiles", {
   age:              integer("age"),
   pronouns:         text("pronouns").notNull().default(""),
   discipline:       text("discipline").notNull().default("both"),         // "sweep" | "scull" | "both" | "coxswain" | "coach"
+  sex:              text("sex").notNull().default(""),                    // PRIVATE — never returned via /by-user
+  // NOTE: height and weight are now treated as PRIVATE; the /by-user endpoint strips them.
   updatedAt:        timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 

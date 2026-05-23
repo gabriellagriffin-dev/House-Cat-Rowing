@@ -10,6 +10,10 @@ const VALID_EXPERIENCE = new Set(["none", "beginner", "intermediate", "advanced"
 const VALID_SIDE = new Set(["port", "starboard", "either", "n/a"]);
 const VALID_HISTORY_ROLE = new Set(["rower", "coach", "coxswain"]);
 const VALID_DISCIPLINE = new Set(["sweep", "scull", "both", "coxswain", "coach"]);
+const VALID_SEX = new Set(["", "female", "male", "nonbinary", "intersex", "prefer-not-to-say", "other"]);
+
+/** Fields the owner can see but teammates cannot. */
+const PRIVATE_FIELDS = ["sex", "height", "weight"] as const;
 
 /** GET /api/users/me/rower-profile — returns profile + team history (JIT-creates profile) */
 router.get("/", requireAuth, async (req, res) => {
@@ -40,6 +44,7 @@ router.put("/", requireAuth, async (req, res) => {
     age?: number | null;
     pronouns?: string;
     discipline?: string;
+    sex?: string;
   };
   const updates: Record<string, unknown> = {};
   if (b.sweepExperience && VALID_EXPERIENCE.has(b.sweepExperience)) updates.sweepExperience = b.sweepExperience;
@@ -52,6 +57,7 @@ router.put("/", requireAuth, async (req, res) => {
   if (b.age === null || (typeof b.age === "number" && b.age >= 0 && b.age < 130)) updates.age = b.age;
   if (typeof b.pronouns === "string") updates.pronouns = b.pronouns.slice(0, 40);
   if (b.discipline && VALID_DISCIPLINE.has(b.discipline)) updates.discipline = b.discipline;
+  if (typeof b.sex === "string" && VALID_SEX.has(b.sex)) updates.sex = b.sex;
 
   const [existing] = await db.select().from(rowerProfilesTable).where(eq(rowerProfilesTable.userId, userId));
   if (!existing) {
@@ -152,9 +158,14 @@ router.get("/by-user/:userId", requireAuth, async (req, res) => {
     profile = {
       userId: targetId, sweepExperience: "none", scullExperience: "none",
       sidePreference: "either", yearsRowing: null, height: null, weight: null,
-      bio: "", age: null, pronouns: "", discipline: "both",
+      bio: "", age: null, pronouns: "", discipline: "both", sex: "",
       updatedAt: new Date(),
     };
+  }
+  // Strip private fields before returning to teammates.
+  const publicProfile = { ...profile };
+  for (const k of PRIVATE_FIELDS) {
+    (publicProfile as Record<string, unknown>)[k] = k === "sex" ? "" : null;
   }
   const history = await db
     .select()
@@ -170,7 +181,7 @@ router.get("/by-user/:userId", requireAuth, async (req, res) => {
       isCreator: account.isCreator,
       creatorBadgeVisible: account.creatorBadgeVisible,
     },
-    profile,
+    profile: publicProfile,
     history,
   });
 });

@@ -73,8 +73,6 @@ export default function TeammateProfileDialog({ userId, onClose }: Props) {
                 <Row label="Side"           value={SIDE_LABEL[data.profile.sidePreference] ?? data.profile.sidePreference} />
                 <Row label="Years rowing"   value={data.profile.yearsRowing ?? null} />
                 <Row label="Age"            value={data.profile.age ?? null} />
-                <Row label="Height (cm)"    value={data.profile.height ?? null} />
-                <Row label="Weight (kg)"    value={data.profile.weight ?? null} />
               </div>
 
               {data.profile.bio && (

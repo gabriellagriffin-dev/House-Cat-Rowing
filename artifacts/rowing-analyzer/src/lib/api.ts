@@ -148,6 +148,7 @@ export interface ApiRowerProfile {
   age: number | null;
   pronouns: string;
   discipline: string;          // "sweep" | "scull" | "both" | "coxswain" | "coach"
+  sex: string;                 // private — only returned to the owner
   updatedAt: string;
 }
 export interface ApiPublicProfile {
