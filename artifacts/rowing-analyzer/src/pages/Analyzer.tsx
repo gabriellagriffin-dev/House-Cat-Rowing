@@ -2334,7 +2334,6 @@ export default function Analyzer() {
             { label: "Strokes",  value: stats.strokeCount.toLocaleString(),          color: "text-primary" },
             { label: "Avg Rate", value: `${stats.avgStrokeRate.toFixed(1)} spm`,     color: "text-primary" },
             { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
-            { label: "Peak",     value: stats.peakAcceleration.toFixed(2),           color: "text-primary" },
           ].map(({ label, value, color, sub }) => (
             <Card key={label} className="col-span-2 md:col-span-1">
               <CardContent className="p-4">
