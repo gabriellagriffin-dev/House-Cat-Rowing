@@ -1,9 +1,21 @@
 import { Router } from "express";
 import { eq, and, inArray } from "drizzle-orm";
-import { db, teamsTable, teamMembersTable, usersTable, sessionsTable } from "@workspace/db";
+import { db, teamsTable, teamMembersTable, usersTable, sessionsTable, type User } from "@workspace/db";
 import { requireAuth, type AuthedRequest } from "../middlewares/requireAuth";
 
 const router = Router();
+
+/** Fields safe to expose to teammates. Strips adminNotes + any future internal columns. */
+function publicMember(u: User, perTeamRole?: string) {
+  return {
+    clerkUserId:         u.clerkUserId,
+    displayName:         u.displayName,
+    role:                perTeamRole ?? u.role,
+    teamId:              u.teamId,
+    isCreator:           u.isCreator,
+    creatorBadgeVisible: u.creatorBadgeVisible,
+  };
+}
 
 function makeCode(len = 6) {
   return Math.random().toString(36).slice(2, 2 + len).toUpperCase();
@@ -141,10 +153,12 @@ router.get("/mine", requireAuth, async (req, res) => {
   // Members come from team_members joined with users
   const memberRows = await db.select().from(teamMembersTable).where(eq(teamMembersTable.teamId, me.teamId));
   const memberIds = memberRows.map(m => m.userId);
-  const members = memberIds.length === 0
+  const memberRows2 = memberIds.length === 0
     ? []
     : await db.select().from(usersTable).where(inArray(usersTable.clerkUserId, memberIds));
-  res.json({ team, members, me });
+  const roleByUserId = new Map(memberRows.map(m => [m.userId, m.role]));
+  const members = memberRows2.map(u => publicMember(u, roleByUserId.get(u.clerkUserId)));
+  res.json({ team, members, me: publicMember(me) });
 });
 
 /** GET /api/teams/all — every team the user belongs to, with member rosters. */
@@ -171,7 +185,7 @@ router.get("/all", requireAuth, async (req, res) => {
       .map(m => {
         const u = usersById.get(m.userId);
         if (!u) return null;
-        return { ...u, role: m.role };
+        return publicMember(u, m.role);
       })
       .filter((u): u is NonNullable<typeof u> => !!u);
     return { team, members, myRole: myRoleByTeam.get(team.id) ?? "rower" };
