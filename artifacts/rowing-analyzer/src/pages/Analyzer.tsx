@@ -541,6 +541,7 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
+  const [uploadVisibility, setUploadVisibility] = useState<"private" | "team">("private");
   const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin" | "profile">("upload");
   const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
@@ -624,7 +625,7 @@ export default function Analyzer() {
         ].filter(Boolean).join(", ");
         toast({ title: "FIT file imported", description: `${result.fileName}${flags ? ` — ${flags} data` : ""}` });
         if (isSignedIn) {
-          saveSessionRef.current?.(newSession, "private").catch(() => {});
+          saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
         }
       }).catch(err => {
         console.error(err);
@@ -680,7 +681,7 @@ export default function Analyzer() {
         setWorkoutDescription("");
         toast({ title: "Session loaded", description: newSession.fileName });
         if (isSignedIn) {
-          saveSessionRef.current?.(newSession, "private").catch(() => {});
+          saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
         }
       } catch (err) {
         console.error(err);
@@ -689,7 +690,7 @@ export default function Analyzer() {
     };
     reader.readAsBinaryString(file);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toast, workoutDescription, boatConfig, isSignedIn]);
+  }, [toast, workoutDescription, boatConfig, isSignedIn, uploadVisibility]);
 
   // ── Derive active session ─────────────────────────────────────────────────
 
@@ -2827,6 +2828,54 @@ export default function Analyzer() {
           />
           <p className="text-xs text-muted-foreground">{workoutDescription.length > 0 ? `${workoutDescription.length} characters` : "Describe the session, conditions, or coaching focus."}</p>
         </div>
+
+        {/* Visibility chooser */}
+        {isSignedIn && (
+          <div className="bg-card border rounded-xl p-5 space-y-3">
+            <div>
+              <p className="text-sm font-semibold text-foreground">Who can see this workout?</p>
+              <p className="text-xs text-muted-foreground mt-0.5">You can change this later from "Past Workouts".</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setUploadVisibility("private")}
+                className={`text-left rounded-lg border p-3 transition-colors ${
+                  uploadVisibility === "private"
+                    ? "border-primary bg-primary/5 ring-1 ring-primary/40"
+                    : "border-border bg-background hover:border-primary/40"
+                }`}>
+                <p className="text-sm font-semibold flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-amber-600" /> Private
+                  {uploadVisibility === "private" && <CheckCircle className="h-3.5 w-3.5 text-primary ml-auto" />}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-1">Only you can see it. Coaches and teammates won't.</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => teamInfo && setUploadVisibility("team")}
+                disabled={!teamInfo}
+                className={`text-left rounded-lg border p-3 transition-colors ${
+                  !teamInfo
+                    ? "border-border bg-muted/40 opacity-60 cursor-not-allowed"
+                    : uploadVisibility === "team"
+                      ? "border-primary bg-primary/5 ring-1 ring-primary/40"
+                      : "border-border bg-background hover:border-primary/40"
+                }`}>
+                <p className="text-sm font-semibold flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 text-sky-600" /> Share with team
+                  {uploadVisibility === "team" && <CheckCircle className="h-3.5 w-3.5 text-primary ml-auto" />}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  {teamInfo
+                    ? <>Visible to everyone on <span className="font-medium text-foreground">{teamInfo.team.name}</span> (your active team).</>
+                    : "Join or create a team first to share workouts."}
+                </p>
+              </button>
+            </div>
+          </div>
+        )}
+
         {DropZone}
         <p className="text-xs text-muted-foreground text-center">Raw waveform data is processed in your browser only. If you're signed in, session summaries (not raw data) are saved to your account.</p>
       </div>
