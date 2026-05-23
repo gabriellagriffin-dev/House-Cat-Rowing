@@ -44,9 +44,10 @@ interface Stroke {
   peakForce: number;
   symmetry: number;
   instantSpm: number; // 60 / duration
-  catchAngle: number;  // estimated oar angle at blade entry (°)
-  finishAngle: number; // estimated oar angle at blade exit (°)
-  arcDeg: number;      // total arc swept = |finish - catch| (°)
+  catchAngle: number;   // estimated oar angle at blade entry (°)
+  finishAngle: number;  // estimated oar angle at blade exit (°)
+  arcDeg: number;       // total arc swept = |finish - catch| (°)
+  strokeLength: number; // handle travel during drive (metres) = arc_rad × inboard
 }
 
 interface RestSegment { start: number; end: number; }
@@ -664,7 +665,7 @@ export default function Analyzer() {
           strokeNumber: strokes.length + 1,
           time: d.time, duration: dur, peakForce: d.s1magAvg,
           symmetry: sym, instantSpm: instSpm,
-          catchAngle: 0, finishAngle: 0, arcDeg: 0,
+          catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0,
         });
         lastT = d.time;
       }
@@ -672,58 +673,119 @@ export default function Analyzer() {
 
     const avgStrokeRate = totalActiveTime > 0 ? strokes.length / (totalActiveTime / 60) : 0;
 
-    // ── Catch / Finish angle estimation ──────────────────────────────────────
-    // Use the oar sensor (s2) axis with the highest range across the session —
-    // that axis tracks the pendulum swing most faithfully.
+    // ── Catch / Finish angle estimation (gravity-projection method) ──────────
+    // Accelerometer-only oar-angle estimation. The key physical insight: at low
+    // frequencies, each axis reads the projection of gravity onto that axis. As
+    // the oar swings, the gravity vector rotates within the sensor's horizontal
+    // plane, so atan2() between the two horizontal axes gives the swing angle.
+    //
+    // Previously we used asin(v/g) on the widest-range axis. That fails because
+    // (a) during a stroke the accelerometer reads gravity PLUS tangential and
+    // centripetal acceleration, and (b) the widest-range axis is the most
+    // dynamic one — not the one tracking gravity. Both effects produce noise
+    // dominated by stroke dynamics rather than true tilt.
     {
-      const s2xRange = Math.max(...data.map(d => d.s2x)) - Math.min(...data.map(d => d.s2x));
-      const s2yRange = Math.max(...data.map(d => d.s2y)) - Math.min(...data.map(d => d.s2y));
-      const s2zRange = Math.max(...data.map(d => d.s2z)) - Math.min(...data.map(d => d.s2z));
-      type S2Key = "s2x" | "s2y" | "s2z";
-      const s2Keys: S2Key[] = ["s2x", "s2y", "s2z"];
-      const primaryKey = s2Keys[[s2xRange, s2yRange, s2zRange].indexOf(Math.max(s2xRange, s2yRange, s2zRange))];
       const ANGLE_G = 9.81;
-      const catchBaseline = strokeThr * 0.4; // below this = outside drive
-      const toAngleDeg = (v: number) =>
-        Math.asin(Math.max(-1, Math.min(1, v / ANGLE_G))) * (180 / Math.PI);
+      const s2Keys = ["s2x", "s2y", "s2z"] as const;
+      type S2Key = typeof s2Keys[number];
 
+      // 1. Identify the vertical (gravity-aligned) axis: mean closest to ±g
+      //    AND lowest standard deviation across the session.
+      const axisInfo = s2Keys.map(k => {
+        const vals = data.map(d => d[k]);
+        const m = meanOf(vals);
+        return { key: k, mean: m, std: stdOf(vals, m) };
+      });
+      const verticalScore = (a: { mean: number; std: number }) =>
+        Math.abs(Math.abs(a.mean) - ANGLE_G) + a.std;
+      const verticalKey = [...axisInfo].sort((a, b) => verticalScore(a) - verticalScore(b))[0].key;
+      const planeKeys = s2Keys.filter(k => k !== verticalKey) as [S2Key, S2Key];
+      const [keyA, keyB] = planeKeys;
+
+      // 2. Low-pass filter both horizontal axes with a ~1.5 s rolling mean.
+      //    Stroke rate is typically 0.3–0.6 Hz, so a 1.5 s window keeps the
+      //    swing motion but suppresses tangential/centripetal accel spikes.
+      const lpWin = Math.max(5, Math.round(sampleRate * 1.5));
+      const lp = (vals: number[]): number[] => {
+        const out = new Array<number>(vals.length);
+        let sum = 0;
+        const half = Math.floor(lpWin / 2);
+        for (let i = 0; i < vals.length; i++) {
+          sum += vals[i];
+          if (i >= lpWin) sum -= vals[i - lpWin];
+          const denom = Math.min(i + 1, lpWin);
+          // Centre-align by reporting the average at i - half
+          const idx = Math.max(0, i - half);
+          out[idx] = sum / denom;
+        }
+        // Tail fill
+        for (let i = vals.length - half; i < vals.length; i++) {
+          if (out[i] === undefined) out[i] = out[i - 1] ?? 0;
+        }
+        return out;
+      };
+      const lpA = lp(data.map(d => d[keyA]));
+      const lpB = lp(data.map(d => d[keyB]));
+
+      // 3. Swing angle per sample, centred so session mean = 0.
+      const rawAngle = new Array<number>(data.length);
+      for (let i = 0; i < data.length; i++) {
+        rawAngle[i] = Math.atan2(lpA[i], lpB[i]) * (180 / Math.PI);
+      }
+      // Unwrap relative to the session-mean direction to avoid ±180° jumps.
+      const meanAngleDeg = meanOf(rawAngle);
+      const swingAngle = rawAngle.map(a => {
+        let d = a - meanAngleDeg;
+        while (d >  180) d -= 360;
+        while (d < -180) d += 360;
+        return d;
+      });
+
+      // 4. For each stroke, locate the swing-angle local min (catch) and
+      //    local max (finish) inside a window centred on the boat-detected
+      //    stroke peak. This decouples angle estimation from boat-magnitude
+      //    threshold gating and snaps to true turn-around points.
       for (let si = 0; si < strokes.length; si++) {
         const stroke = strokes[si];
-        const prevT  = si > 0 ? strokes[si - 1].time : Math.max(0, stroke.time - 3.5);
-        const period = stroke.time - prevT;
-        if (period <= 0) continue;
+        const prevT = si > 0 ? strokes[si - 1].time : Math.max(0, stroke.time - 3.5);
+        const nextT = si < strokes.length - 1 ? strokes[si + 1].time : stroke.time + (stroke.time - prevT);
+        // Catch lies between mid-recovery and just after the boat peak; finish
+        // lies between just after the boat peak and mid-next-recovery.
+        const catchStart  = prevT + (stroke.time - prevT) * 0.20;
+        const catchEnd    = stroke.time + (nextT - stroke.time) * 0.10;
+        const finishStart = stroke.time + (nextT - stroke.time) * 0.10;
+        const finishEnd   = nextT - (nextT - stroke.time) * 0.20;
 
-        const nextPeriod = si < strokes.length - 1 ? strokes[si + 1].time - stroke.time : period;
+        let catchVal = Infinity,  catchIdx  = -1;
+        let finishVal = -Infinity, finishIdx = -1;
+        for (let i = 0; i < data.length; i++) {
+          const t = data[i].time;
+          if (t < catchStart) continue;
+          if (t > finishEnd) break;
+          if (t <= catchEnd   && swingAngle[i] < catchVal)  { catchVal  = swingAngle[i]; catchIdx  = i; }
+          if (t >= finishStart && swingAngle[i] > finishVal) { finishVal = swingAngle[i]; finishIdx = i; }
+        }
+        if (catchIdx < 0 || finishIdx < 0) continue;
 
-        // Catch: first rising-edge sample where boat accel exceeds baseline
-        const catchWinStart  = stroke.time - period * 0.70;
-        const catchWinEnd    = stroke.time - period * 0.05;
-        const catchPt = data.find(d =>
-          d.time >= catchWinStart && d.time <= catchWinEnd && d.s1mag >= catchBaseline
-        ) ?? data.find(d => d.time >= catchWinStart && d.time <= catchWinEnd);
-
-        // Finish: last above-baseline sample just after the stroke peak
-        const finishWinStart = stroke.time + period * 0.03;
-        const finishWinEnd   = stroke.time + nextPeriod * 0.45;
-        const finishAbove = data.filter(d =>
-          d.time >= finishWinStart && d.time <= finishWinEnd && d.s1mag >= catchBaseline
-        );
-        const finishPt = finishAbove.length > 0
-          ? finishAbove[finishAbove.length - 1]
-          : data.filter(d => d.time >= finishWinStart && d.time <= finishWinEnd).at(-1);
-
-        if (!catchPt || !finishPt) continue;
-
-        const rawCatch  = toAngleDeg(catchPt[primaryKey]);
-        const rawFinish = toAngleDeg(finishPt[primaryKey]);
-        // Bow-rigged boats have the oarlock on the bow side of the seat, so the
-        // oar sweeps in the opposite direction relative to a stern-rigged boat —
-        // swap catch and finish labels so angles are reported from the rower's perspective.
+        const rawCatch  = swingAngle[catchIdx];
+        const rawFinish = swingAngle[finishIdx];
+        // Bow-rigged sweep boats sweep the opposite way — flip the sign so the
+        // catch is always shown as the "forward" (negative) angle.
         const isBowRigger = boatConfig.side !== "sculling" && boatConfig.riggerPosition === "bow";
-        strokes[si].catchAngle  = Math.round((isBowRigger ? rawFinish : rawCatch)  * 10) / 10;
-        strokes[si].finishAngle = Math.round((isBowRigger ? rawCatch  : rawFinish) * 10) / 10;
+        strokes[si].catchAngle  = Math.round((isBowRigger ? -rawFinish : rawCatch ) * 10) / 10;
+        strokes[si].finishAngle = Math.round((isBowRigger ? -rawCatch  : rawFinish) * 10) / 10;
         strokes[si].arcDeg      = Math.round(Math.abs(rawFinish - rawCatch) * 10) / 10;
       }
+    }
+
+    // ── Stroke length (handle travel during drive) ──────────────────────────
+    // stroke_length_m = arc_radians × inboard_metres. Inboard = button-to-grip
+    // distance; using typical defaults (sculling 0.88 m, sweep 1.14 m).
+    const INBOARD_M = boatConfig.side === "sculling" ? 0.88 : 1.14;
+    for (const s of strokes) {
+      s.strokeLength = s.arcDeg > 0
+        ? Math.round((s.arcDeg * Math.PI / 180) * INBOARD_M * 100) / 100
+        : 0;
     }
 
     const validAngleStrokes = strokes.filter(s => s.arcDeg > 0);
@@ -733,6 +795,8 @@ export default function Analyzer() {
       ? Math.round(meanOf(validAngleStrokes.map(s => s.finishAngle)) * 10) / 10 : 0;
     const avgArcDeg      = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.arcDeg)) * 10) / 10 : 0;
+    const avgStrokeLength = validAngleStrokes.length > 0
+      ? Math.round(meanOf(validAngleStrokes.map(s => s.strokeLength)) * 100) / 100 : 0;
     const arcCVPct = (() => {
       const arcs = validAngleStrokes.map(s => s.arcDeg);
       const m = meanOf(arcs); const s = stdOf(arcs, m);
@@ -1022,7 +1086,8 @@ export default function Analyzer() {
       popupCount, popupEvents, insights,
       phases, deviationGroups,
       drillSegments, totalDrillTime,
-      avgCatchAngle, avgFinishAngle, avgArcDeg, arcCVPct,
+      avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
+      inboardM: INBOARD_M,
     };
   }, [data]);
 
@@ -2325,7 +2390,7 @@ export default function Analyzer() {
         </div>
 
         {/* ── Catch / Finish Angle Cards ── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           {[
             {
               label: "Avg Catch Angle",
@@ -2343,6 +2408,12 @@ export default function Analyzer() {
               label: "Avg Arc",
               value: `${stats.avgArcDeg.toFixed(1)}°`,
               sub: "Total sweep per stroke",
+              color: "text-primary",
+            },
+            {
+              label: "Avg Stroke Length",
+              value: `${(stats.avgStrokeLength * 100).toFixed(0)} cm`,
+              sub: `Handle travel · ${(stats.inboardM * 100).toFixed(0)} cm inboard`,
               color: "text-primary",
             },
             {
@@ -2941,9 +3012,11 @@ export default function Analyzer() {
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Catch &amp; Finish Angles Per Stroke</CardTitle>
               <CardDescription>
-                Estimated oar angles derived from the {label2} sensor's primary swing axis.
-                Angles are relative — the absolute zero depends on sensor mounting orientation.
-                Arc = |finish&nbsp;−&nbsp;catch|.
+                Estimated from the {label2} sensor's swing plane: the two non-vertical axes are
+                low-pass filtered (~1.5 s) to isolate the gravity projection, then atan2() between
+                them gives the swing angle. Catch = local minimum, finish = local maximum within
+                each stroke window. Angles are centred on the session mean (absolute zero depends
+                on mounting). Arc = |finish&nbsp;−&nbsp;catch|.
               </CardDescription>
             </CardHeader>
             <CardContent>
