@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Loader2, Users as UsersIcon, Activity, Database, RefreshCw, Server, Sigma, Sparkles, Waves } from "lucide-react";
+import { Loader2, Users as UsersIcon, Activity, Database, RefreshCw, Server, Sigma, Sparkles, Waves, NotebookPen, CheckCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getAdminStats, type AdminStats } from "@/lib/api";
+import { getAdminStats, getAdminNotes, saveAdminNotes, type AdminStats } from "@/lib/api";
 
 const APP_VERSION = "1.0.0";
 
@@ -49,11 +49,24 @@ export default function AdminPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Creator notes
+  const [notes, setNotes] = useState<string>("");
+  const [savedNotes, setSavedNotes] = useState<string>("");
+  const [notesUpdatedAt, setNotesUpdatedAt] = useState<string | null>(null);
+  const [notesSaving, setNotesSaving] = useState(false);
+  const [notesFlash, setNotesFlash] = useState(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
+  const notesDirty = notes !== savedNotes;
+
   async function load() {
     setLoading(true);
     setError(null);
     try {
-      setStats(await getAdminStats());
+      const [s, n] = await Promise.all([getAdminStats(), getAdminNotes()]);
+      setStats(s);
+      setNotes(n.notes);
+      setSavedNotes(n.notes);
+      setNotesUpdatedAt(n.updatedAt);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load stats");
     } finally {
@@ -61,6 +74,23 @@ export default function AdminPanel() {
     }
   }
   useEffect(() => { load(); }, []);
+
+  async function handleSaveNotes() {
+    setNotesSaving(true);
+    setNotesError(null);
+    try {
+      const res = await saveAdminNotes(notes);
+      setNotes(res.notes);
+      setSavedNotes(res.notes);
+      setNotesUpdatedAt(res.updatedAt);
+      setNotesFlash(true);
+      setTimeout(() => setNotesFlash(false), 1800);
+    } catch (e: unknown) {
+      setNotesError(e instanceof Error ? e.message : "Failed to save notes");
+    } finally {
+      setNotesSaving(false);
+    }
+  }
 
   return (
     <div className="space-y-4 max-w-5xl">
@@ -78,6 +108,30 @@ export default function AdminPanel() {
       </div>
 
       {error && <div className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-900/20 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-2 text-sm">{error}</div>}
+
+      {/* ── Creator notes ──────────────────────────────────────────── */}
+      <Section icon={NotebookPen} title="Creator notes">
+        <p className="text-xs text-muted-foreground mb-2">Private scratchpad — only you see this. Auto-capped at 20,000 characters.</p>
+        {notesError && <div className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-900/20 dark:border-red-800 text-red-700 dark:text-red-300 px-3 py-2 text-sm mb-2">{notesError}</div>}
+        <textarea
+          value={notes}
+          onChange={e => setNotes(e.target.value.slice(0, 20000))}
+          rows={10}
+          placeholder="Ideas, todos, bug reports, design notes, anything you want to remember…"
+          className="w-full text-sm border rounded-lg px-3 py-2 bg-background font-mono resize-y" />
+        <div className="flex items-center justify-between gap-2 mt-2">
+          <p className="text-[11px] text-muted-foreground">
+            {notes.length.toLocaleString()}/20,000
+            {notesUpdatedAt && <span className="ml-2">· last saved {fmtDate(notesUpdatedAt)}</span>}
+            {notesDirty && <span className="ml-2 text-amber-600 dark:text-amber-400">· unsaved changes</span>}
+          </p>
+          <Button onClick={handleSaveNotes} disabled={notesSaving || !notesDirty} size="sm" className="bg-sky-500 hover:bg-sky-600 text-white">
+            {notesSaving ? <><Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> Saving…</>
+             : notesFlash ? <><CheckCircle className="h-4 w-4 mr-1.5" /> Saved</>
+             : <><CheckCircle className="h-4 w-4 mr-1.5" /> Save notes</>}
+          </Button>
+        </div>
+      </Section>
 
       {/* ── App version / runtime ──────────────────────────────────── */}
       <Section icon={Server} title="App & server">

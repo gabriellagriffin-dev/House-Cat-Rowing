@@ -72,6 +72,11 @@ export interface AdminStats {
 }
 export const getAdminStats = (): Promise<AdminStats> => apiFetch("/admin/stats");
 
+export interface AdminNotes { notes: string; updatedAt: string | null }
+export const getAdminNotes = (): Promise<AdminNotes> => apiFetch("/admin/notes");
+export const saveAdminNotes = (notes: string): Promise<AdminNotes> =>
+  apiFetch("/admin/notes", { method: "PUT", body: JSON.stringify({ notes }) });
+
 // Teams
 export interface ApiTeamSummary {
   team: ApiTeam;
