@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star } from "lucide-react";
+import { Users, Plus, LogIn, Copy, LogOut, Shield, CheckCircle2, Star, Crown, UserMinus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import TeammateProfileDialog from "@/components/TeammateProfileDialog";
 import {
   ApiTeamInfo, ApiSession, ApiTeamSummary,
   createTeam, joinTeam, leaveSpecificTeam, setActiveTeam,
+  removeTeamMember, regenerateTeamInviteCode,
 } from "@/lib/api";
 
 interface TeamPanelProps {
@@ -53,6 +54,22 @@ export default function TeamPanel({
     finally { setBusy(false); }
   }
 
+  async function handleKick(teamId: string, targetId: string, label: string) {
+    if (!confirm(`Remove ${label} from this team? They'll lose access to shared sessions immediately.`)) return;
+    setBusy(true); setError("");
+    try { await removeTeamMember(teamId, targetId); onTeamChanged(); }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : "Could not remove member"); }
+    finally { setBusy(false); }
+  }
+
+  async function handleRegenerate(teamId: string) {
+    if (!confirm("Generate a new invite code? The old code will stop working immediately.")) return;
+    setBusy(true); setError("");
+    try { await regenerateTeamInviteCode(teamId); onTeamChanged(); }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : "Could not regenerate code"); }
+    finally { setBusy(false); }
+  }
+
   async function handleSetActive(teamId: string) {
     if (teamId === activeTeamId) return;
     setBusy(true);
@@ -92,6 +109,7 @@ export default function TeamPanel({
         <div className="space-y-3">
           {allTeams.map(({ team, members }) => {
             const isActive = team.id === activeTeamId;
+            const iOwn = team.createdBy === myUserId;
             return (
               <Card key={team.id} className={isActive ? "border-primary/60" : ""}>
                 <CardHeader className="pb-3">
@@ -103,6 +121,11 @@ export default function TeamPanel({
                         {isActive && (
                           <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30">
                             Active
+                          </span>
+                        )}
+                        {iOwn && (
+                          <span className="text-[10px] uppercase tracking-wide font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/40 flex items-center gap-0.5">
+                            <Crown className="h-2.5 w-2.5" /> Owner
                           </span>
                         )}
                       </CardTitle>
@@ -139,7 +162,20 @@ export default function TeamPanel({
                         ? <><CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Copied</>
                         : <><Copy className="h-3.5 w-3.5 mr-1" /> Copy</>}
                     </Button>
+                    {iOwn && (
+                      <Button variant="ghost" size="sm" onClick={() => handleRegenerate(team.id)} disabled={busy}
+                        title="Generate a new invite code (old code stops working)">
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
+
+                  {iOwn && (
+                    <p className="text-[11px] text-muted-foreground -mt-1 flex items-center gap-1">
+                      <Crown className="h-3 w-3 text-amber-500" />
+                      You own this team — share the invite code to add people, or click the X on a member to remove them.
+                    </p>
+                  )}
 
                   {/* Members */}
                   <div>
@@ -147,19 +183,35 @@ export default function TeamPanel({
                     <div className="flex flex-wrap gap-1.5">
                       {members.map(m => {
                         const isMe = m.clerkUserId === myUserId;
+                        const isOwner = m.clerkUserId === team.createdBy;
+                        const canKick = iOwn && !isOwner;
                         return (
-                          <button key={m.clerkUserId}
-                            onClick={() => setViewingUserId(m.clerkUserId)}
-                            title="View profile"
-                            className={`px-2 py-1 rounded-md text-xs border flex items-center gap-1 transition-colors hover:bg-muted/60 cursor-pointer ${
+                          <span key={m.clerkUserId}
+                            className={`pl-2 pr-1 py-1 rounded-md text-xs border flex items-center gap-1 transition-colors ${
                               isMe
                                 ? "bg-primary/10 border-primary/40 text-primary font-semibold"
                                 : "bg-background border-border text-foreground"
                             }`}>
-                            {m.displayName || "(unnamed)"}
-                            {m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
-                            {isMe && <span className="text-[10px] opacity-70">you</span>}
-                          </button>
+                            <button
+                              onClick={() => setViewingUserId(m.clerkUserId)}
+                              title="View profile"
+                              className="flex items-center gap-1 hover:underline cursor-pointer">
+                              {m.displayName || "(unnamed)"}
+                              {isOwner && <Crown className="h-2.5 w-2.5 text-amber-500" />}
+                              {m.role === "coach" && <span className="text-[10px] opacity-70">coach</span>}
+                              {isMe && <span className="text-[10px] opacity-70">you</span>}
+                            </button>
+                            {canKick && (
+                              <button
+                                onClick={() => handleKick(team.id, m.clerkUserId, m.displayName || "this member")}
+                                disabled={busy}
+                                title="Remove from team"
+                                className="ml-0.5 p-0.5 rounded hover:bg-red-500/15 text-muted-foreground hover:text-red-500">
+                                <UserMinus className="h-3 w-3" />
+                              </button>
+                            )}
+                            {!canKick && <span className="w-1" />}
+                          </span>
                         );
                       })}
                     </div>

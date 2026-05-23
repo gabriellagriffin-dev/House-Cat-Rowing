@@ -74,6 +74,11 @@ export const getAdminStats = (): Promise<AdminStats> => apiFetch("/admin/stats")
 
 export interface AdminNotes { notes: string; updatedAt: string | null }
 export const getAdminNotes = (): Promise<AdminNotes> => apiFetch("/admin/notes");
+
+export const removeTeamMember = (teamId: string, userId: string): Promise<{ ok: true }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+export const regenerateTeamInviteCode = (teamId: string): Promise<{ id: string; name: string; inviteCode: string; createdBy: string; createdAt: string }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/regenerate-code`, { method: "POST" });
 export const saveAdminNotes = (notes: string): Promise<AdminNotes> =>
   apiFetch("/admin/notes", { method: "PUT", body: JSON.stringify({ notes }) });
 

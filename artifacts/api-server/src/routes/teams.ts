@@ -174,6 +174,60 @@ router.get("/all", requireAuth, async (req, res) => {
   res.json(out);
 });
 
+/** DELETE /api/teams/:id/members/:userId — team creator removes a member. */
+router.delete("/:id/members/:userId", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const targetId = req.params.userId as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the team creator can remove members" });
+    return;
+  }
+  if (targetId === team.createdBy) {
+    res.status(400).json({ error: "The team creator cannot be removed" });
+    return;
+  }
+  await db.delete(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, targetId), eq(teamMembersTable.teamId, teamId)),
+  );
+  // If the removed user's active team was this team, pick a fallback for them.
+  const [target] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, targetId));
+  if (target?.teamId === teamId) {
+    const remaining = await db.select().from(teamMembersTable).where(eq(teamMembersTable.userId, targetId)).limit(1);
+    await db.update(usersTable).set({ teamId: remaining[0]?.teamId ?? null }).where(eq(usersTable.clerkUserId, targetId));
+  }
+  res.json({ ok: true });
+});
+
+/** POST /api/teams/:id/regenerate-code — team creator rotates the invite code. */
+router.post("/:id/regenerate-code", requireAuth, async (req, res) => {
+  const callerId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const [team] = await db.select().from(teamsTable).where(eq(teamsTable.id, teamId));
+  if (!team) {
+    res.status(404).json({ error: "Team not found" });
+    return;
+  }
+  if (team.createdBy !== callerId) {
+    res.status(403).json({ error: "Only the team creator can regenerate the invite code" });
+    return;
+  }
+  // Loop in case of unique-constraint collision
+  let newCode = makeCode();
+  for (let i = 0; i < 5; i++) {
+    const [clash] = await db.select().from(teamsTable).where(eq(teamsTable.inviteCode, newCode));
+    if (!clash) break;
+    newCode = makeCode();
+  }
+  const [updated] = await db.update(teamsTable).set({ inviteCode: newCode }).where(eq(teamsTable.id, teamId)).returning();
+  res.json(updated);
+});
+
 /** GET /api/teams/sessions — coach: all sessions shared with the active team. */
 router.get("/sessions", requireAuth, async (req, res) => {
   const userId = (req as AuthedRequest).userId;
