@@ -164,14 +164,42 @@ router.get("/all", requireAuth, async (req, res) => {
     ? []
     : await db.select().from(usersTable).where(inArray(usersTable.clerkUserId, allUserIds));
   const usersById = new Map(users.map(u => [u.clerkUserId, u]));
+  const myRoleByTeam = new Map(myMemberships.map(m => [m.teamId, m.role]));
   const out = teams.map(team => {
     const members = allMemberships
       .filter(m => m.teamId === team.id)
-      .map(m => usersById.get(m.userId))
+      .map(m => {
+        const u = usersById.get(m.userId);
+        if (!u) return null;
+        return { ...u, role: m.role };
+      })
       .filter((u): u is NonNullable<typeof u> => !!u);
-    return { team, members };
+    return { team, members, myRole: myRoleByTeam.get(team.id) ?? "rower" };
   });
   res.json(out);
+});
+
+/** PATCH /api/teams/:id/my-role — change my own role on a specific team. */
+router.patch("/:id/my-role", requireAuth, async (req, res) => {
+  const userId = (req as AuthedRequest).userId;
+  const teamId = req.params.id as string;
+  const { role } = req.body as { role: string };
+  if (role !== "rower" && role !== "coach") {
+    res.status(400).json({ error: "role must be rower or coach" });
+    return;
+  }
+  const [membership] = await db.select().from(teamMembersTable).where(
+    and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)),
+  );
+  if (!membership) {
+    res.status(403).json({ error: "Not a member of that team" });
+    return;
+  }
+  const [updated] = await db.update(teamMembersTable)
+    .set({ role })
+    .where(and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.teamId, teamId)))
+    .returning();
+  res.json(updated);
 });
 
 /** DELETE /api/teams/:id/members/:userId — team creator removes a member. */

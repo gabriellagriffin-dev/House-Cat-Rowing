@@ -3104,6 +3104,8 @@ export default function Analyzer() {
             <ProfilePanel
               accountUser={accountUser}
               onAccountUpdate={patch => setAccountUser(prev => prev ? { ...prev, ...patch } : prev)}
+              allTeams={allTeams}
+              onTeamRoleChanged={syncAccount}
             />
           )}
           {activeTab === "upload"   && UploadTab}
@@ -3152,7 +3154,11 @@ export default function Analyzer() {
                       teamInfo={teamInfo}
                       allTeams={allTeams}
                       teamSessions={teamSessions}
-                      userRole={accountUser?.role ?? "rower"}
+                      userRole={
+                        (teamInfo && allTeams.find(t => t.team.id === teamInfo.team.id)?.myRole)
+                        ?? accountUser?.role
+                        ?? "rower"
+                      }
                       myUserId={accountUser?.clerkUserId ?? ""}
                       onTeamChanged={syncAccount}
                       formatDuration={formatDuration}

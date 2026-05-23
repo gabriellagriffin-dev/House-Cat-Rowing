@@ -209,7 +209,7 @@ function buildOverlay(
 // ─── Main panel ──────────────────────────────────────────────────────────────
 
 export default function CrewRowsPanel({ myUserId, teamInfo, allTeams, mySessions, formatDuration, onTeamChanged }: Props) {
-  const teams: ApiTeamSummary[] = allTeams ?? (teamInfo ? [{ team: teamInfo.team, members: teamInfo.members }] : []);
+  const teams: ApiTeamSummary[] = allTeams ?? (teamInfo ? [{ team: teamInfo.team, members: teamInfo.members, myRole: teamInfo.me.role }] : []);
   const [crewRows, setCrewRows] = useState<ApiCrewRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);

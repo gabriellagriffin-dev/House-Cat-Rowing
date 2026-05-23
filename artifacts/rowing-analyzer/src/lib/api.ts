@@ -86,7 +86,10 @@ export const saveAdminNotes = (notes: string): Promise<AdminNotes> =>
 export interface ApiTeamSummary {
   team: ApiTeam;
   members: ApiTeamMember[];
+  myRole: string;
 }
+export const setMyTeamRole = (teamId: string, role: "rower" | "coach"): Promise<{ teamId: string; userId: string; role: string }> =>
+  apiFetch(`/teams/${encodeURIComponent(teamId)}/my-role`, { method: "PATCH", body: JSON.stringify({ role }) });
 export const createTeam = (name: string): Promise<ApiTeam> =>
   apiFetch("/teams", { method: "POST", body: JSON.stringify({ name }) });
 export const joinTeam = (inviteCode: string): Promise<ApiTeam> =>
