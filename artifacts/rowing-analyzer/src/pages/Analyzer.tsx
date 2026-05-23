@@ -456,6 +456,16 @@ interface SessionRecord {
     avgFinishAngle?: number;       // degrees
     avgPeakForce?: number;         // mean per-stroke peak |a|
     insights?: Insight[];
+    /** Compact chart-ready series — lets us render past-workout charts without
+     *  the raw waveform. Populated when full analysis runs. */
+    series?: {
+      spm:      Array<{ time: number; instantSpm: number; rollingAvgSpm: number }>;
+      force:    Array<{ time: number; force: number; trend: number }>;
+      symmetry: Array<{ time: number; symmetry: number; trend: number }>;
+      angles:   Array<{ time: number; catchAngle: number; finishAngle: number; arcDeg: number }>;
+      rest:     Array<{ start: number; end: number }>;
+      drill:    Array<{ start: number; end: number }>;
+    };
   };
 }
 
@@ -1221,10 +1231,20 @@ export default function Analyzer() {
       avgFinishAngle:  stats.avgFinishAngle,
       avgPeakForce:    stats.avgPeakForce,
       insights:        stats.insights,
+      series: {
+        spm:      stats.spmData,
+        force:    stats.forceByStroke,
+        symmetry: stats.symByStroke,
+        angles:   stats.strokes
+          .filter(s => s.arcDeg > 0)
+          .map(s => ({ time: s.time, catchAngle: s.catchAngle, finishAngle: s.finishAngle, arcDeg: s.arcDeg })),
+        rest:     stats.restSegments,
+        drill:    stats.drillSegments,
+      },
     };
     const existing = activeSession.summary;
     // Only push when insights are missing or stroke count changed materially.
-    if (existing.insights && existing.strokeCount === enriched.strokeCount) return;
+    if (existing.insights && existing.series && existing.strokeCount === enriched.strokeCount) return;
     const visibility = sessionVisibility.get(activeSessionId) ?? "private";
     apiSaveSession({
       id: activeSessionId,
@@ -1276,6 +1296,219 @@ export default function Analyzer() {
       setSessionVisibility(prev => { const n = new Map(prev); n.delete(id); return n; });
     }
   };
+
+  // ── Past-workout charts view ──────────────────────────────────────────────
+  // When the active session is a saved past workout with no raw data but does
+  // have stored chart series, render a read-only viewer with the main charts.
+  if (activeTab === "workouts" && activeSession && activeSession.fromAccount && activeSession.data.length === 0 && activeSession.summary.series) {
+    const sm     = activeSession.summary;
+    const series = sm.series!;
+    const dateStr = activeSession.createdAt
+      ? new Date(activeSession.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+      : null;
+    return (
+      <div className="container mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6 max-w-7xl">
+        {/* Header */}
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <Button variant="ghost" size="sm" onClick={() => { setActiveSessionId(null); setActiveTab("past"); }}>
+              ← Past Workouts
+            </Button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-semibold truncate">{activeSession.fileName.replace(/\.[^/.]+$/, "")}</h1>
+              {dateStr && <p className="text-xs text-muted-foreground">{dateStr}</p>}
+            </div>
+          </div>
+          <label className="relative cursor-pointer">
+            <input type="file" accept=".xlsx,.xls,.csv,.fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              onChange={ev => {
+                const f = ev.target.files?.[0];
+                if (!f) return;
+                ev.target.value = "";
+                setSessions(prev => prev.filter(x => x.id !== activeSession.id));
+                setActiveSessionId(null);
+                setActiveTab("upload");
+              }} />
+            <Button variant="outline" size="sm" asChild={false}>
+              <span><UploadCloud className="h-4 w-4 mr-2" /> Re-upload for full analysis</span>
+            </Button>
+          </label>
+        </div>
+
+        {/* Boat config summary */}
+        <div className="text-xs text-muted-foreground bg-card border rounded-lg px-4 py-2.5">
+          {boatConfigLabel(activeSession.boatConfig)}
+          {activeSession.description && <span className="ml-2 italic">· {activeSession.description}</span>}
+        </div>
+
+        {/* KPI grid — same metrics as the past card */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+          {[
+            { label: "Duration",  value: formatDuration(sm.duration) },
+            { label: "Strokes",   value: sm.strokeCount.toLocaleString() },
+            { label: "Avg Rate",  value: `${sm.avgRate.toFixed(1)} spm` },
+            { label: "Fatigue",   value: sm.forceTrendPct !== undefined ? `${sm.forceTrendPct > 0 ? "+" : ""}${sm.forceTrendPct.toFixed(0)}%` : "—" },
+            { label: "Avg Arc",   value: sm.avgArcDeg ? `${sm.avgArcDeg.toFixed(1)}°` : "—" },
+            { label: "Stroke Len", value: sm.avgStrokeLength ? `${Math.round(sm.avgStrokeLength * 100)} cm` : "—" },
+            { label: "Avg Force", value: sm.avgPeakForce ? sm.avgPeakForce.toFixed(2) : "—" },
+            { label: "Catch",     value: sm.avgCatchAngle !== undefined ? `${sm.avgCatchAngle.toFixed(1)}°` : "—" },
+            { label: "Finish",    value: sm.avgFinishAngle !== undefined ? `${sm.avgFinishAngle.toFixed(1)}°` : "—" },
+            { label: "Symmetry",  value: sm.symmetryScore !== undefined ? `${sm.symmetryScore.toFixed(0)}%` : "—" },
+            { label: "Force CV",  value: sm.forceCV !== undefined ? `${sm.forceCV.toFixed(1)}%` : "—" },
+            { label: "Rate CV",   value: sm.spmCV !== undefined ? `${sm.spmCV.toFixed(1)}%` : "—" },
+          ].map(k => (
+            <Card key={k.label}>
+              <CardContent className="p-3">
+                <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide">{k.label}</p>
+                <p className="text-sm font-bold mt-1 text-primary">{k.value}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        {/* Stroke rate chart */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Stroke Rate Per Stroke (Instantaneous SPM)</CardTitle>
+            <CardDescription>Dots = individual strokes · blue line = 5-stroke rolling average. Dashed lines: 18 and 22 spm.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="h-[280px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={series.spm} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                  <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, (m: number) => Math.max(32, Math.ceil(m / 2) * 2)]} />
+                  <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                    formatter={(v: number, name: string) => [`${v.toFixed(1)} spm`, name === "instantSpm" ? "Stroke" : "5-stroke avg"]} />
+                  {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />)}
+                  {series.drill.map((seg, i) => <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />)}
+                  <ReferenceLine y={18} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <ReferenceLine y={22} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.7} />
+                  <Scatter dataKey="instantSpm" name="instantSpm" fill={CHART_COLORS.blue} fillOpacity={0.35} isAnimationActive={false} />
+                  <Line dataKey="rollingAvgSpm" name="rollingAvgSpm" stroke={CHART_COLORS.blue} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Force fatigue + Symmetry charts side-by-side */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Force Per Stroke — Fatigue Trend</CardTitle>
+              <CardDescription>Peak |a| per stroke. Orange line = linear trend.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={series.force} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      formatter={(v: number, name: string) => [v.toFixed(3), name === "force" ? "Peak force" : "Trend"]} />
+                    {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />)}
+                    <Scatter dataKey="force" name="force" fill={CHART_COLORS.blue} fillOpacity={0.3} isAnimationActive={false} />
+                    <Line dataKey="trend" name="trend" stroke={CHART_COLORS.orange} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Symmetry Per Stroke</CardTitle>
+              <CardDescription>Correlation between boat and oar sensors. Higher = better balance.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={series.symmetry} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, 100]} unit="%" />
+                    <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      formatter={(v: number) => [`${v.toFixed(1)}%`, "Symmetry"]} />
+                    <ReferenceLine y={85} stroke={CHART_COLORS.green}  strokeDasharray="5 3" strokeOpacity={0.6} />
+                    <ReferenceLine y={70} stroke={CHART_COLORS.orange} strokeDasharray="5 3" strokeOpacity={0.6} />
+                    <Line dataKey="symmetry" stroke={CHART_COLORS.purple} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
+                    <Line dataKey="trend" stroke={CHART_COLORS.orange} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Catch & finish angles */}
+        {series.angles.length > 0 && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Catch &amp; Finish Angles Per Stroke</CardTitle>
+              <CardDescription>Estimated swing angle at catch (blue) and finish (purple) · arc line in orange.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={series.angles} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" unit="°" />
+                    <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
+                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      formatter={(v: number, name: string) => [`${v.toFixed(1)}°`, name === "catchAngle" ? "Catch" : name === "finishAngle" ? "Finish" : "Arc"]} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} formatter={v => v === "catchAngle" ? "Catch" : v === "finishAngle" ? "Finish" : "Arc"} />
+                    <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeOpacity={0.5} />
+                    <Scatter dataKey="catchAngle"  name="catchAngle"  fill={CHART_COLORS.blue}   fillOpacity={0.45} isAnimationActive={false} />
+                    <Scatter dataKey="finishAngle" name="finishAngle" fill={CHART_COLORS.purple} fillOpacity={0.45} isAnimationActive={false} />
+                    <Line   dataKey="arcDeg"       name="arcDeg"      stroke={CHART_COLORS.orange} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Insights */}
+        {sm.insights && sm.insights.length > 0 && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Session Insights</CardTitle>
+              <CardDescription>Auto-generated analysis from saved metrics.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ul className="space-y-2">
+                {sm.insights.map((ins, i) => (
+                  <li key={i} className={`flex items-start gap-2.5 text-sm rounded-lg px-3 py-2.5 ${
+                    ins.type === "good"    ? "bg-green-50 dark:bg-green-950/30 text-green-800 dark:text-green-300" :
+                    ins.type === "warning" ? "bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-300" :
+                                             "bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300"
+                  }`}>
+                    <span className="mt-0.5 shrink-0">
+                      {ins.type === "good"    ? <CheckCircle className="h-4 w-4" /> :
+                       ins.type === "warning" ? <AlertTriangle className="h-4 w-4" /> :
+                                                <Info className="h-4 w-4" />}
+                    </span>
+                    <span>{ins.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        )}
+
+        <p className="text-xs text-muted-foreground text-center">
+          This is a read-only view from saved analysis. Re-upload the original file for the full diagnostics page.
+        </p>
+      </div>
+    );
+  }
 
   // ── Upload / Sessions overview ─────────────────────────────────────────────
 
@@ -1683,7 +1916,8 @@ export default function Analyzer() {
 
     // ── Session card ──────────────────────────────────────────────────────────
     const SessionCard = ({ s }: { s: SessionRecord }) => {
-      const isSummaryOnly = s.fromAccount && s.data.length === 0;
+      const hasSavedCharts = !!s.summary.series;
+      const isSummaryOnly  = s.fromAccount && s.data.length === 0 && !hasSavedCharts;
       return (
       <Card
         className={`transition-colors group ${isSummaryOnly ? "cursor-default opacity-80 hover:border-border" : "cursor-pointer hover:border-primary/60"}`}
@@ -1874,15 +2108,18 @@ export default function Analyzer() {
                 const dateStr = s.createdAt
                   ? new Date(s.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
                   : null;
+                const canOpen = !!s.summary.series;
                 return (
-                  <Card key={s.id} className="flex flex-col">
+                  <Card key={s.id}
+                    className={`flex flex-col group transition-colors ${canOpen ? "cursor-pointer hover:border-primary/60" : ""}`}
+                    onClick={canOpen ? () => { setActiveSessionId(s.id); setActiveTab("workouts"); } : undefined}>
                     <CardHeader className="pb-2">
                       <div className="flex items-start justify-between gap-2">
                         <CardTitle className="text-sm font-semibold truncate">
                           {s.fileName.replace(/\.[^/.]+$/, "")}
                         </CardTitle>
                         <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive"
-                          onClick={() => removeSession(s.id)}>
+                          onClick={(e) => { e.stopPropagation(); removeSession(s.id); }}>
                           <RotateCcw className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -2031,17 +2268,25 @@ export default function Analyzer() {
                           </span>
                         )}
                       </div>
-                      <label className="mt-2 relative flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer w-fit">
-                        <input type="file" accept=".xlsx,.xls,.csv,.fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                          onChange={ev => {
-                            const f = ev.target.files?.[0];
-                            if (!f) return;
-                            ev.target.value = "";
-                            setSessions(prev => prev.filter(x => x.id !== s.id));
-                            setActiveTab("upload");
-                          }} />
-                        <UploadCloud className="h-3.5 w-3.5" /> Re-upload to analyse
-                      </label>
+                      <div className="mt-2 flex items-center gap-3 flex-wrap">
+                        {canOpen && (
+                          <span className="text-xs font-semibold text-primary hover:underline">
+                            View charts →
+                          </span>
+                        )}
+                        <label className="relative flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                          onClick={(e) => e.stopPropagation()}>
+                          <input type="file" accept=".xlsx,.xls,.csv,.fit" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            onChange={ev => {
+                              const f = ev.target.files?.[0];
+                              if (!f) return;
+                              ev.target.value = "";
+                              setSessions(prev => prev.filter(x => x.id !== s.id));
+                              setActiveTab("upload");
+                            }} />
+                          <UploadCloud className="h-3.5 w-3.5" /> Re-upload
+                        </label>
+                      </div>
                     </CardContent>
                   </Card>
                 );
