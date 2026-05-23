@@ -49,9 +49,10 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 - Public landing page → Clerk sign-in/sign-up → /app (analyzer)
 - **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in. After upload the full analyzer dashboard opens directly (the old in-session "Workouts" list tab was removed — Past Workouts covers persisted sessions and avoids the duplicate UI)
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
-- **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
+- **Team tab**: single tab with a Members / Team Rows sub-toggle.
+  - *Members* (TeamPanel): create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions.
+  - *Team Rows* (CrewRowsPanel, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
 - **Live Row tab**: pairs Bluetooth boat/oar/stroke-coach sensors via Web Bluetooth (Chrome/Edge/Opera only; Safari/iOS fallback message), shows live packet count + hex/numeric preview per device slot derived from the active boat config; Start/Stop recording downloads a JSON capture (`live-row-<iso>.json`) and emits a toast — protocol decoding to a full session is a follow-up
-- **Team Rows tab** (internal id `crew`, API still `/api/crew-rows`): organizer invites team-mates → each member links their saved session → comparison view shows per-rower KPIs, overlayed stroke-rate / catch / finish charts, and a 0–100 sync score (catch + finish + stroke-rate + symmetry alignment) with improvement suggestions targeting the weakest two components. Team-mates must be on the same team.
 - User menu: display name + role (Rower / Coach) editable inline; rowers also get a **Rower profile** dialog (sweep + sculling experience levels, side preference, years rowing, height/weight, bio, and a list of teams/clubs they've rowed for with start/end years)
 
 ## User preferences

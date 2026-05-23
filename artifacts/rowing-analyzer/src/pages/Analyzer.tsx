@@ -538,7 +538,8 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "crew" | "live">("upload");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live">("upload");
+  const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
@@ -2921,7 +2922,6 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Team" },
-      { id: "crew"     as const, label: "Team Rows" },
     ];
 
     return (
@@ -2982,43 +2982,65 @@ export default function Analyzer() {
           {activeTab === "trends"   && TrendsTab}
           {activeTab === "past"     && PastWorkoutsTab}
           {activeTab === "team" && (
-            isSignedIn
-              ? <TeamPanel
-                  teamInfo={teamInfo}
-                  teamSessions={teamSessions}
-                  userRole={accountUser?.role ?? "rower"}
-                  onTeamChanged={syncAccount}
-                  formatDuration={formatDuration}
-                />
-              : <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
+            !isSignedIn
+              ? <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
                   <Users className="h-10 w-10 text-muted-foreground/40" />
                   <p className="font-semibold">Sign in to use teams</p>
-                  <p className="text-sm text-muted-foreground">Create or join a team to share sessions with your coach.</p>
+                  <p className="text-sm text-muted-foreground">Create or join a team, share sessions with your coach, and compare crew timing.</p>
                 </div>
-          )}
-          {activeTab === "crew" && (
-            isSignedIn && accountUser
-              ? <CrewRowsPanel
-                  myUserId={accountUser.clerkUserId}
-                  teamInfo={teamInfo}
-                  mySessions={pastSessions.map(s => ({
-                    id: s.id,
-                    userId: accountUser.clerkUserId,
-                    teamId: teamInfo?.team.id ?? null,
-                    fileName: s.fileName,
-                    description: s.description ?? "",
-                    boatConfig: s.boatConfig,
-                    summary: s.summary as unknown as ApiSession["summary"],
-                    visibility: sessionVisibility.get(s.id) ?? "private",
-                    dataPoints: s.data.length,
-                    createdAt: s.createdAt ?? new Date().toISOString(),
-                  }))}
-                  formatDuration={formatDuration}
-                />
-              : <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
-                  <Users className="h-10 w-10 text-muted-foreground/40" />
-                  <p className="font-semibold">Sign in to use team rows</p>
-                  <p className="text-sm text-muted-foreground">Link sessions with your team-mates to compare timing and crew sync.</p>
+              : <div className="space-y-4">
+                  {/* Sub-tab toggle: Members vs Team Rows */}
+                  <div className="inline-flex rounded-lg border bg-muted/40 p-0.5">
+                    {([
+                      { id: "members" as const, label: "Members" },
+                      { id: "rows"    as const, label: "Team Rows" },
+                    ]).map(t => (
+                      <button
+                        key={t.id}
+                        onClick={() => setTeamSubTab(t.id)}
+                        className={`px-3.5 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                          teamSubTab === t.id
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}>
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {teamSubTab === "members" && (
+                    <TeamPanel
+                      teamInfo={teamInfo}
+                      teamSessions={teamSessions}
+                      userRole={accountUser?.role ?? "rower"}
+                      onTeamChanged={syncAccount}
+                      formatDuration={formatDuration}
+                    />
+                  )}
+
+                  {teamSubTab === "rows" && (
+                    accountUser
+                      ? <CrewRowsPanel
+                          myUserId={accountUser.clerkUserId}
+                          teamInfo={teamInfo}
+                          mySessions={pastSessions.map(s => ({
+                            id: s.id,
+                            userId: accountUser.clerkUserId,
+                            teamId: teamInfo?.team.id ?? null,
+                            fileName: s.fileName,
+                            description: s.description ?? "",
+                            boatConfig: s.boatConfig,
+                            summary: s.summary as unknown as ApiSession["summary"],
+                            visibility: sessionVisibility.get(s.id) ?? "private",
+                            dataPoints: s.data.length,
+                            createdAt: s.createdAt ?? new Date().toISOString(),
+                          }))}
+                          formatDuration={formatDuration}
+                        />
+                      : <div className="flex flex-col items-center justify-center py-12 gap-2 text-center text-sm text-muted-foreground">
+                          Loading your account…
+                        </div>
+                  )}
                 </div>
           )}
         </main>
