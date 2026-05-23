@@ -349,9 +349,8 @@ type SensorForeAft     = "stern" | "stern-rigger" | "center-fa" | "bow-rigger" |
 type SensorLateral     = "port" | "center-lat" | "starboard";
 type OarSensorMode     = "single" | "multiple";
 type OarSide           = "port" | "starboard";
-interface OarSensor { seat: number; side: OarSide }
-
-type RiggerPosition = "stern" | "bow";
+type RiggerPosition    = "stern" | "bow";
+interface OarSensor { seat: number; side: OarSide; rigger?: RiggerPosition }
 
 interface BoatConfig {
   boatClass: BoatClass;
@@ -882,7 +881,13 @@ export default function Analyzer() {
         const rawFinish = swingAngle[finishIdx];
         // Bow-rigged sweep boats sweep the opposite way — flip the sign so the
         // catch is always shown as the "forward" (negative) angle.
-        const isBowRigger = boatConfig.side !== "sculling" && boatConfig.riggerPosition === "bow";
+        // Per-oar rigger overrides take precedence in multi-oar mode (each seat can be
+        // rigged independently); otherwise fall back to the global boat-level setting.
+        const matchedOar = (boatConfig.oarSensorMode === "multiple")
+          ? (boatConfig.oarSensors ?? []).find(o => o.seat === boatConfig.seatNumber && o.side === boatConfig.side)
+          : undefined;
+        const effectiveRigger = matchedOar?.rigger ?? boatConfig.riggerPosition;
+        const isBowRigger = boatConfig.side !== "sculling" && effectiveRigger === "bow";
         strokes[si].catchAngle  = Math.round((isBowRigger ? -rawFinish : rawCatch ) * 10) / 10;
         strokes[si].finishAngle = Math.round((isBowRigger ? -rawCatch  : rawFinish) * 10) / 10;
         strokes[si].arcDeg      = Math.round(Math.abs(rawFinish - rawCatch) * 10) / 10;
@@ -1160,7 +1165,7 @@ export default function Analyzer() {
       avgPeakForce: forceMean,
       inboardM: INBOARD_M,
     };
-  }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm]);
+  }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm, boatConfig.oarSensorMode, boatConfig.oarSensors, boatConfig.seatNumber]);
 
   const chartData   = useMemo(() => data ? downsample(data, MAX_CHART_POINTS) : [], [data]);
   const scatterData = useMemo(() => {
@@ -2017,6 +2022,27 @@ export default function Analyzer() {
                         <option key={s.value} value={s.value}>{s.label}</option>
                       ))}
                     </select>
+                    {boatConfig.side !== "sculling" && (
+                      <div className="flex gap-1">
+                        {([
+                          { value: "stern", label: "Stern-rig" },
+                          { value: "bow",   label: "Bow-rig"   },
+                        ] as { value: RiggerPosition; label: string }[]).map(rp => (
+                          <button key={rp.value}
+                            onClick={() => setBoatConfig(prev => ({
+                              ...prev,
+                              oarSensors: (prev.oarSensors ?? []).map((x, i) => i === idx ? { ...x, rigger: rp.value } : x),
+                            }))}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                              (o.rigger ?? boatConfig.riggerPosition) === rp.value
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-background border-border text-foreground hover:border-primary/60"
+                            }`}>
+                            {rp.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="flex gap-1">
                       {(["port","starboard"] as OarSide[]).map(sd => (
                         <button key={sd}
@@ -2054,7 +2080,7 @@ export default function Analyzer() {
                       if (!used.has(`${s}:${sd}`)) { seat = s; side = sd; s = activeBCInfo.seats + 1; break; }
                     }
                   }
-                  return { ...prev, oarSensors: [...(prev.oarSensors ?? []), { seat, side }] };
+                  return { ...prev, oarSensors: [...(prev.oarSensors ?? []), { seat, side, rigger: prev.riggerPosition }] };
                 })}
                 className="text-[11px] font-semibold text-primary hover:underline">
                 + Add oar sensor
@@ -2070,6 +2096,72 @@ export default function Analyzer() {
             </div>
           )}
         </div>
+
+        {/* ── 4. Rigger configuration (sweep only) ─────────────────────────── */}
+        {boatConfig.side !== "sculling" && (() => {
+          const mode = boatConfig.oarSensorMode ?? "single";
+          const riggers: { seat: number; position: RiggerPosition; sourceIdx?: number }[] =
+            mode === "multiple"
+              ? (boatConfig.oarSensors ?? []).map((o, i) => ({
+                  seat: o.seat,
+                  position: o.rigger ?? boatConfig.riggerPosition,
+                  sourceIdx: i,
+                }))
+              : [{ seat: boatConfig.seatNumber, position: boatConfig.riggerPosition }];
+          const setRigger = (rp: RiggerPosition, sourceIdx?: number) => {
+            setBoatConfig(prev => {
+              if (mode === "multiple" && sourceIdx !== undefined) {
+                return {
+                  ...prev,
+                  oarSensors: (prev.oarSensors ?? []).map((x, i) => i === sourceIdx ? { ...x, rigger: rp } : x),
+                };
+              }
+              return { ...prev, riggerPosition: rp };
+            });
+          };
+          return (
+            <div className="border-t pt-4 space-y-3">
+              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Rigger</p>
+              <p className="text-[11px] text-muted-foreground">
+                Whether each rower's rigger sits behind them (stern-rigged) or in front (bow-rigged), and which seat the
+                rigger belongs to. Rigger position flips which end of the stroke is labelled catch vs finish.
+              </p>
+              {riggers.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground italic">Add an oar sensor above to configure its rigger.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {riggers.map((r, idx) => {
+                    const seatLabel = r.seat === 1 ? "Stroke (seat 1)"
+                      : r.seat === activeBCInfo.seats ? `Bow (seat ${r.seat})`
+                      : `Seat ${r.seat}`;
+                    return (
+                      <div key={`${r.seat}-${idx}`} className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[11px] font-medium text-foreground min-w-[110px]">{seatLabel}</span>
+                        <div className="flex gap-1">
+                          {([
+                            { value: "stern", label: "Stern rigger", desc: "Rigger behind the rower (standard)" },
+                            { value: "bow",   label: "Bow rigger",   desc: "Rigger in front of the rower" },
+                          ] as { value: RiggerPosition; label: string; desc: string }[]).map(rp => (
+                            <button key={rp.value}
+                              onClick={() => setRigger(rp.value, r.sourceIdx)}
+                              title={rp.desc}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                                r.position === rp.value
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "bg-background border-border text-foreground hover:border-primary/60"
+                              }`}>
+                              {rp.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <p className="text-xs text-muted-foreground border-t pt-3">
           <span className="font-medium text-foreground">{boatConfigLabel(boatConfig)}</span>
