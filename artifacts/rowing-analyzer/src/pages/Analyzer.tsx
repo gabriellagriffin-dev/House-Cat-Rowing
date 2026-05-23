@@ -728,6 +728,23 @@ export default function Analyzer() {
     return sliced.map(d => ({ ...d, time: d.time - s }));
   }, [rawData, analysisStart, analysisEnd]);
 
+  // Wall-clock anchor for charts: prefer the session's recorded start time, fall back to upload time.
+  // When an analysis window is set we shift the anchor forward so chart x-axis values stay accurate.
+  const sessionStartMs = useMemo(() => {
+    const createdAt = activeSession?.createdAt;
+    if (!createdAt) return null;
+    const parsed = Date.parse(createdAt);
+    if (isNaN(parsed)) return null;
+    const offset = parseTimeStr(analysisStart) ?? 0;
+    return parsed + offset * 1000;
+  }, [activeSession?.createdAt, analysisStart]);
+
+  const formatClockTime = (t: number): string => {
+    if (sessionStartMs === null) return formatTime(t);
+    const d = new Date(sessionStartMs + t * 1000);
+    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  };
+
   const analysisWindowActive = useMemo(() => {
     if (!rawData || rawData.length === 0) return false;
     const startSec = parseTimeStr(analysisStart);
@@ -1493,10 +1510,10 @@ export default function Analyzer() {
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={series.spm} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                   <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, (m: number) => Math.max(32, Math.ceil(m / 2) * 2)]} />
                   <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                    labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                     formatter={(v: number, name: string) => [`${v.toFixed(1)} spm`, name === "instantSpm" ? "Stroke" : "5-stroke avg"]} />
                   {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.5} strokeOpacity={0} />)}
                   {series.drill.map((seg, i) => <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />)}
@@ -1522,10 +1539,10 @@ export default function Analyzer() {
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={series.force} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                     <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                     <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                       formatter={(v: number, name: string) => [v.toFixed(3), name === "force" ? "Peak force" : "Trend"]} />
                     {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />)}
                     <Scatter dataKey="force" name="force" fill={CHART_COLORS.blue} fillOpacity={0.3} isAnimationActive={false} />
@@ -1549,12 +1566,12 @@ export default function Analyzer() {
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={series.symmetry} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                       label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
                     <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, 100]}
                       label={{ value: "%", angle: -90, position: "insideLeft", offset: 14, fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
                     <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                       formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]} />
                     {series.rest.map((seg, i) => <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0} />)}
                     {series.drill.map((seg, i) => <ReferenceArea key={`d${i}`} x1={seg.start} x2={seg.end} fill="rgb(251 146 60)" fillOpacity={0.15} strokeOpacity={0} />)}
@@ -1585,10 +1602,10 @@ export default function Analyzer() {
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={series.angles} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                    <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                     <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" unit="°" />
                     <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                       formatter={(v: number, name: string) => [`${v.toFixed(1)}°`, name === "catchAngle" ? "Catch" : name === "finishAngle" ? "Finish" : "Arc"]} />
                     <Legend wrapperStyle={{ fontSize: 11 }} formatter={v => v === "catchAngle" ? "Catch" : v === "finishAngle" ? "Finish" : "Arc"} />
                     <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeDasharray="4 2" strokeOpacity={0.5} />
@@ -3300,7 +3317,7 @@ export default function Analyzer() {
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatClockTime(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
                         <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" bpm" width={55} />
                         <Tooltip formatter={(v: number) => [`${Math.round(v)} bpm`, "Heart Rate"]} labelFormatter={v => formatDuration(Number(v))} />
                         <Area type="monotone" dataKey="hr" stroke="#ef4444" fill="url(#gHr)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
@@ -3326,7 +3343,7 @@ export default function Analyzer() {
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatClockTime(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
                         <YAxis reversed domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" tickFormatter={v => formatPace(v)} width={70} />
                         <Tooltip formatter={(v: number) => [formatPace(v), "Pace"]} labelFormatter={v => formatDuration(Number(v))} />
                         <Area type="monotone" dataKey="per500s" stroke="#3b82f6" fill="url(#gPace)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
@@ -3352,7 +3369,7 @@ export default function Analyzer() {
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="time" tickFormatter={v => formatDuration(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
+                        <XAxis dataKey="time" tickFormatter={v => formatClockTime(v)} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
                         <YAxis domain={["auto", "auto"]} tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" unit=" spm" width={52} />
                         <Tooltip formatter={(v: number) => [`${Math.round(v)} spm`, "Stroke Rate"]} labelFormatter={v => formatDuration(Number(v))} />
                         <Area type="monotone" dataKey="spm" stroke="#16a34a" fill="url(#gSpm)" strokeWidth={1.5} dot={false} isAnimationActive={false} />
@@ -3840,7 +3857,7 @@ export default function Analyzer() {
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                   <XAxis
                     dataKey="time" type="number" domain={["dataMin", "dataMax"]}
-                    tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                     label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                   />
                   <YAxis
@@ -3850,7 +3867,7 @@ export default function Analyzer() {
                   />
                   <Tooltip
                     contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                    labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                    labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                     formatter={(v: number, name: string) => [
                       `${v.toFixed(1)} spm`,
                       name === "instantSpm" ? "Stroke" : "5-stroke avg",
@@ -3902,7 +3919,7 @@ export default function Analyzer() {
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                     <XAxis
                       dataKey="time" type="number" domain={["dataMin","dataMax"]}
-                      tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                       label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                     />
                     <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
@@ -3910,7 +3927,7 @@ export default function Analyzer() {
                     />
                     <Tooltip
                       contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                       formatter={(v: number, name: string) => [v.toFixed(3), name === "force" ? "Peak force" : "Trend"]}
                     />
                     {stats.restSegments.map((seg, i) => (
@@ -4030,7 +4047,7 @@ export default function Analyzer() {
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                         <XAxis
                           dataKey="time" type="number" domain={["dataMin","dataMax"]}
-                          tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                          tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                           label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                         />
                         <YAxis
@@ -4040,7 +4057,7 @@ export default function Analyzer() {
                         />
                         <Tooltip
                           contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                          labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                          labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                           formatter={(v: number, name: string) => [`${v.toFixed(1)}%`, name === "symmetry" ? "Symmetry" : "Trend"]}
                         />
                         {stats.restSegments.map((seg, i) => (
@@ -4196,7 +4213,7 @@ export default function Analyzer() {
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                     <XAxis
                       dataKey="time" type="number" domain={["dataMin","dataMax"]}
-                      tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                      tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                       label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                     />
                     <YAxis
@@ -4205,7 +4222,7 @@ export default function Analyzer() {
                     />
                     <Tooltip
                       contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                      labelFormatter={v => `Time: ${formatTime(Number(v))}`}
+                      labelFormatter={v => `Time: ${formatClockTime(Number(v))}`}
                       formatter={(v: number, name: string) => [
                         `${v.toFixed(1)}°`,
                         name === "catchAngle" ? "Catch" : name === "finishAngle" ? "Finish" : "Arc",
@@ -4253,7 +4270,7 @@ export default function Analyzer() {
                 <ComposedChart data={stats.bucketSpm} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                   <XAxis
-                    dataKey="time" tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
+                    dataKey="time" tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))"
                     label={{ value: "Session time", position: "insideBottomRight", offset: -10, fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
                   />
                   <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" domain={[0, "auto"]}
@@ -4261,7 +4278,7 @@ export default function Analyzer() {
                   />
                   <Tooltip
                     contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }}
-                    labelFormatter={v => `~${formatTime(Number(v))}`}
+                    labelFormatter={v => `~${formatClockTime(Number(v))}`}
                     formatter={(v: number) => [`${v} spm`, "Avg rate"]}
                   />
                   {stats.restSegments.map((seg, i) => (
@@ -4302,9 +4319,9 @@ export default function Analyzer() {
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                  <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                   <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
-                  <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
+                  <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatClockTime(Number(v))}`} />
                   <Legend />
                   {stats.restSegments.map((seg, i) => (
                     <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.4} strokeOpacity={0}
@@ -4342,9 +4359,9 @@ export default function Analyzer() {
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={chartData}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                      <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
+                      <XAxis dataKey="time" type="number" domain={["dataMin","dataMax"]} tickFormatter={formatClockTime} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                       <YAxis tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
-                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatTime(Number(v))}`} />
+                      <Tooltip contentStyle={{ borderRadius: "8px", border: "1px solid hsl(var(--border))", fontSize: 11 }} labelFormatter={v => `Time: ${formatClockTime(Number(v))}`} />
                       <Legend />
                       {stats.restSegments.map((seg, i) => (
                         <ReferenceArea key={`r${i}`} x1={seg.start} x2={seg.end} fill="hsl(var(--muted))" fillOpacity={0.35} strokeOpacity={0} />
