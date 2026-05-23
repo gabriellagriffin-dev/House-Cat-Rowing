@@ -2767,23 +2767,31 @@ export default function Analyzer() {
                           </p>
                         </div>
                       )}
-                      <div className="mt-3 pt-3 border-t flex items-center justify-between">
+                      <div className="mt-3 pt-3 border-t flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1 text-xs text-sky-600 dark:text-sky-400">
                           <CloudCheck className="h-3 w-3" /> Saved
                         </span>
-                        {/* Visibility badge */}
-                        {sessionVisibility.has(s.id) && (
-                          <span className={`text-xs font-medium flex items-center gap-1 ${
-                            sessionVisibility.get(s.id) === "team"
-                              ? "text-green-600 dark:text-green-400"
-                              : "text-muted-foreground"
-                          }`}>
-                            {sessionVisibility.get(s.id) === "team"
-                              ? <><Globe className="h-3 w-3" /> Team</>
-                              : <><Lock className="h-3 w-3" /> Private</>
-                            }
-                          </span>
-                        )}
+                        {/* Visibility toggle — click to flip between "shared with coaches" and "private". */}
+                        {sessionVisibility.has(s.id) && (() => {
+                          const isTeam = sessionVisibility.get(s.id) === "team";
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); toggleVisibility(s.id); }}
+                              title={isTeam
+                                ? "Public — visible to your team's head coach and coaches. Click to make private."
+                                : "Private — only you can see it. Click to share with your team's coaches."}
+                              className={`text-xs font-medium flex items-center gap-1 rounded-md border px-2 py-1 transition-colors ${
+                                isTeam
+                                  ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20"
+                                  : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
+                              }`}>
+                              {isTeam
+                                ? <><Globe className="h-3 w-3" /> Public to coaches</>
+                                : <><Lock className="h-3 w-3" /> Private</>}
+                            </button>
+                          );
+                        })()}
                       </div>
                       <div className="mt-2 flex items-center gap-3 flex-wrap">
                         {canOpen && (
