@@ -972,6 +972,175 @@ function quickSummary(data: DataPoint[], nkMeta?: NkMeta, fitMeta?: FitMeta): Se
   return { duration: totalDuration, strokeCount: strokes, avgRate: totalDuration > 0 ? strokes / (totalDuration / 60) : 0 };
 }
 
+/**
+ * Build a `summary.full`-shaped dashboard snapshot from a LEGACY saved
+ * summary (slim `series` + scalar KPIs only — no persisted full snapshot).
+ *
+ * Lets every past workout — even ones saved before we started persisting
+ * the full snapshot — render the same full dashboard as a fresh upload.
+ * Fields we can compute from the legacy series are populated with real
+ * values; fields that need the raw waveform (oar pitch, feather, boat
+ * sync, popup events, pieces, stroke-by-stroke pitch table, raw axes,
+ * sensor correlation scatter) are filled with safe "no-data" sentinels
+ * so the corresponding cards/charts naturally render "—" or stay empty
+ * rather than crashing the page.
+ *
+ * The returned object satisfies the same shape guard the real saved
+ * snapshot passes, so downstream code treats both paths identically.
+ */
+function synthesizeFullFromLegacy(
+  sm: SessionRecord["summary"],
+  boatConfig: BoatConfig,
+): NonNullable<SessionRecord["summary"]["full"]> {
+  const series = sm.series!;
+  const duration = sm.duration || 0;
+
+  const sumSeg = (segs: Array<{ start: number; end: number }>) =>
+    segs.reduce((acc, s) => acc + Math.max(0, s.end - s.start), 0);
+  const totalRestTime  = sumSeg(series.rest);
+  const totalDrillTime = sumSeg(series.drill);
+  const totalActiveTime = Math.max(0, duration - totalRestTime - totalDrillTime);
+
+  // Arc-CV from the series (per-stroke catch/finish angles).
+  const arcVals = series.angles.map(a => a.arcDeg).filter(v => v > 0);
+  const arcMean = arcVals.length > 0 ? arcVals.reduce((a, b) => a + b, 0) / arcVals.length : 0;
+  const arcStd  = arcVals.length > 1
+    ? Math.sqrt(arcVals.reduce((a, b) => a + (b - arcMean) ** 2, 0) / arcVals.length)
+    : 0;
+  const arcCVPct = arcMean > 0 ? (arcStd / arcMean) * 100 : 0;
+
+  // Synthesize per-stroke records by zipping the parallel series arrays.
+  // The slim summary stores spm/force/symmetry indexed by stroke; angles
+  // is filtered to strokes with `arcDeg > 0`, so we look it up by time.
+  const angleByTime = new Map<number, typeof series.angles[number]>();
+  for (const a of series.angles) angleByTime.set(Math.round(a.time * 100), a);
+  const findAngle = (t: number) => {
+    const k = Math.round(t * 100);
+    if (angleByTime.has(k)) return angleByTime.get(k)!;
+    let best: typeof series.angles[number] | undefined; let bestDt = Infinity;
+    for (const a of series.angles) {
+      const dt = Math.abs(a.time - t);
+      if (dt < bestDt) { bestDt = dt; best = a; }
+    }
+    return bestDt < 1 ? best : undefined;
+  };
+  const strokes = series.spm.map((sp, i) => {
+    const f = series.force[i];
+    const sy = series.symmetry[i];
+    const a = findAngle(sp.time);
+    const next = series.spm[i + 1];
+    const dur = next ? Math.max(0, next.time - sp.time) : 0;
+    return {
+      strokeNumber: i + 1,
+      time: sp.time,
+      duration: dur,
+      instantSpm: sp.instantSpm,
+      peakForce: f?.force ?? 0,
+      symmetry: sy?.symmetry ?? 0,
+      catchAngle: a?.catchAngle ?? 0,
+      finishAngle: a?.finishAngle ?? 0,
+      arcDeg: a?.arcDeg ?? 0,
+      // Raw-waveform-dependent fields — filled with no-data sentinels.
+      catchIndex: -1,
+      finishIndex: -1,
+      catchHeightDeg: 0,
+      finishHeightDeg: 0,
+      tapDownDeg: 0,
+      featherDeg: -1,
+      position: 0,
+    };
+  });
+
+  // Simple SPM bucket histogram for the "stroke-rate distribution" card.
+  const spmDistribution: Array<{ bucket: string; count: number }> = (() => {
+    if (series.spm.length === 0) return [];
+    const buckets: Record<string, number> = {};
+    const edges = [16, 18, 20, 22, 24, 26, 28, 30, 32, 34];
+    for (const p of series.spm) {
+      const v = p.instantSpm;
+      let label = `<${edges[0]}`;
+      for (let i = 0; i < edges.length - 1; i++) {
+        if (v >= edges[i] && v < edges[i + 1]) { label = `${edges[i]}-${edges[i + 1]}`; break; }
+      }
+      if (v >= edges[edges.length - 1]) label = `≥${edges[edges.length - 1]}`;
+      buckets[label] = (buckets[label] ?? 0) + 1;
+    }
+    return Object.entries(buckets).map(([bucket, count]) => ({ bucket, count }));
+  })();
+  const bucketSpm = series.spm.map(p => ({ time: p.time, spm: p.instantSpm }));
+
+  const inboardM = boatConfig?.inboardCm ? boatConfig.inboardCm / 100 : 0.88;
+
+  const stats = {
+    // Real values from legacy summary
+    duration,
+    totalActiveTime,
+    totalRestTime,
+    totalDrillTime,
+    strokeCount: sm.strokeCount ?? series.spm.length,
+    strokeCountSource: "estimated" as const,
+    avgStrokeRate: sm.avgRate ?? 0,
+    avgSymmetry: sm.symmetryScore ?? 0,
+    symmetryScore: sm.symmetryScore ?? 0,
+    spmCV: sm.spmCV ?? 0,
+    forceCV: sm.forceCV ?? 0,
+    forceTrendPct: sm.forceTrendPct ?? 0,
+    symTrendPct: 0,
+    popupCount: sm.popupCount ?? 0,
+    avgArcDeg: sm.avgArcDeg ?? arcMean,
+    avgStrokeLength: sm.avgStrokeLength ?? 0,
+    avgCatchAngle: sm.avgCatchAngle ?? 0,
+    avgFinishAngle: sm.avgFinishAngle ?? 0,
+    avgPeakForce: sm.avgPeakForce ?? 0,
+    catchAngleFromDevice: false,
+    arcCVPct,
+    inboardM,
+    insights: sm.insights ?? [],
+    // Series → chart-ready arrays
+    spmData: series.spm,
+    forceByStroke: series.force,
+    symByStroke: series.symmetry,
+    restSegments: series.rest,
+    drillSegments: series.drill,
+    strokes,
+    spmDistribution,
+    bucketSpm,
+    // Raw-waveform-only sections — empty/zero so cards show "—" or hide.
+    phases: [],
+    popupEvents: [],
+    deviationGroups: [],
+    steadyPct: 0,
+    steadyStrokeCount: 0,
+    // Oar pitch / feather — needs raw oar signal, not in legacy summary.
+    oarHeightValid: false,
+    avgCatchHeightDeg: 0,
+    avgFinishHeightDeg: 0,
+    avgTapDownDeg: 0,
+    avgFeatherDeg: 0,
+    heightCVPct: 0,
+    featherCVPct: 0,
+    // Drive / recovery timing — needs per-sample catch/finish indices.
+    avgDriveSec: 0,
+    avgRecoverySec: 0,
+    driveRecoveryRatio: 0,
+    driveRecoveryFromDevice: false,
+    // Boat run / sync — needs both raw boat and oar waveforms.
+    boatSyncValid: false,
+    avgBoatSyncR: 0,
+    avgCatchImpact: 0,
+    avgRecoveryCV: 0,
+  };
+
+  return {
+    stats,
+    // No raw waveform → raw-axes chart and sensor-correlation scatter
+    // render empty. (Both already guard internally against empty data.)
+    chartData: [],
+    scatterData: [],
+    deviceLabels: ["Sensor 1", "Sensor 2"],
+  };
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function Analyzer() {
@@ -1441,22 +1610,32 @@ export default function Analyzer() {
   // The dashboard render dereferences ~50 deep fields on `stats`; if the
   // shape is wrong we'd crash the page. We accept the snapshot only when
   // all top-level fields the dashboard depends on are present and of the
-  // right kind. Anything else falls back to the slim past-workout viewer.
-  const savedFull = (() => {
-    if (!rawSavedFull) return undefined;
-    const s = rawSavedFull.stats as Record<string, unknown> | null | undefined;
-    if (!s || typeof s !== "object") return undefined;
-    const required = [
-      "duration", "strokeCount", "avgStrokeRate", "strokes",
-      "spmData", "forceByStroke", "symByStroke", "restSegments",
-      "drillSegments", "phases", "insights",
-    ] as const;
-    for (const k of required) {
-      if (!(k in s)) return undefined;
+  // right kind. Anything else (including older saves that pre-date the
+  // full-snapshot feature) is synthesized from the legacy `series` +
+  // scalar fields below so EVERY past workout still renders the full
+  // dashboard — cards we can't populate from legacy data simply show "—".
+  const savedFull = useMemo(() => {
+    if (rawSavedFull) {
+      const s = rawSavedFull.stats as Record<string, unknown> | null | undefined;
+      if (s && typeof s === "object") {
+        const required = [
+          "duration", "strokeCount", "avgStrokeRate", "strokes",
+          "spmData", "forceByStroke", "symByStroke", "restSegments",
+          "drillSegments", "phases", "insights",
+        ] as const;
+        const allPresent = required.every(k => k in s);
+        const arraysOk = Array.isArray(rawSavedFull.chartData) && Array.isArray(rawSavedFull.scatterData);
+        if (allPresent && arraysOk) return rawSavedFull;
+      }
     }
-    if (!Array.isArray(rawSavedFull.chartData) || !Array.isArray(rawSavedFull.scatterData)) return undefined;
-    return rawSavedFull;
-  })();
+    // Legacy fallback: synthesize a full-snapshot from the slim summary
+    // (series + scalar KPIs). Only applies to account-loaded past
+    // workouts with no raw data but with `series` populated.
+    if (!activeSession || !activeSession.fromAccount || activeSession.data.length > 0) return undefined;
+    const sm = activeSession.summary;
+    if (!sm.series) return undefined;
+    return synthesizeFullFromLegacy(sm, activeSession.boatConfig);
+  }, [rawSavedFull, activeSession]);
   // Past sessions loaded from the account get a placeholder ["Sensor 1",
   // "Sensor 2"] in syncAccount (raw waveform was never persisted, so we
   // can't re-derive labels). When viewing one, prefer the snapshot's
