@@ -763,6 +763,146 @@ function nkDeriveStats(nk: NkMeta, t0: number, t1: number): {
   };
 }
 
+// ── Multi-file concatenation helpers ────────────────────────────────────────
+// When the user drops several files of the SAME kind in one upload batch
+// (e.g. two FIT files from a piece broken into laps, or a SpeedCoach that
+// died mid-row plus a fresh one for the rest), we treat them as sequential
+// pieces of one workout. Each helper sorts the inputs by best-available
+// start-time signal, then concatenates the time series with a small offset
+// so plotted time keeps marching forward instead of resetting per piece.
+
+/** Concat a list of DataPoint arrays in order, offsetting time so each piece
+ *  starts where the previous ended (+ 1 s gap to make the seam visible). */
+function concatDataPoints(arrays: DataPoint[][]): DataPoint[] {
+  const out: DataPoint[] = [];
+  let offset = 0;
+  for (const arr of arrays) {
+    if (arr.length === 0) continue;
+    const sorted = [...arr].sort((a, b) => a.time - b.time);
+    const t0 = sorted[0].time;
+    for (const p of sorted) out.push({ ...p, time: p.time - t0 + offset });
+    offset += (sorted[sorted.length - 1].time - t0) + 1;
+  }
+  return out;
+}
+
+/** Merge multiple NK SpeedCoach exports into a single NkMeta. Useful when a
+ *  unit died mid-row and the rower restarted it on a fresh recording. Files
+ *  are sorted by filename (lexical) since the parser does not currently
+ *  surface an absolute date. Times and distances stack with a 1 s gap. */
+function concatNkMetas(metas: { meta: NkMeta; fileName: string }[]): NkMeta {
+  if (metas.length === 1) return metas[0].meta;
+  const sorted = [...metas].sort((a, b) => a.fileName.localeCompare(b.fileName));
+  const mergedPoints: NkMeta["points"] = [];
+  let timeOffset = 0;
+  let distOffset = 0;
+  for (const { meta } of sorted) {
+    const pts = [...meta.points].sort((a, b) => a.time - b.time);
+    if (pts.length === 0) continue;
+    const t0 = pts[0].time;
+    for (const p of pts) {
+      mergedPoints.push({
+        ...p,
+        time: p.time - t0 + timeOffset,
+        distanceM: p.distanceM !== null ? p.distanceM + distOffset : null,
+      });
+    }
+    const last = pts[pts.length - 1];
+    timeOffset += (last.time - t0) + 1;
+    if (last.distanceM !== null && pts[0].distanceM !== null) {
+      distOffset += last.distanceM - pts[0].distanceM;
+    }
+  }
+  const sum = (sel: (m: NkMeta) => number | null) =>
+    sorted.reduce((a, { meta }) => a + (sel(meta) ?? 0), 0);
+  const weightedAvg = (sel: (m: NkMeta) => number | null, weight: (m: NkMeta) => number | null) => {
+    let num = 0, den = 0;
+    for (const { meta } of sorted) {
+      const v = sel(meta); const w = weight(meta) ?? 0;
+      if (v !== null && v > 0 && w > 0) { num += v * w; den += w; }
+    }
+    return den > 0 ? num / den : null;
+  };
+  return {
+    totalDistanceM: sum(m => m.totalDistanceM) || null,
+    totalElapsedS:  sum(m => m.totalElapsedS)  || null,
+    totalStrokes:   sum(m => m.totalStrokes)   || null,
+    avgSpm:         weightedAvg(m => m.avgSpm, m => m.totalElapsedS),
+    avgSplit500:    weightedAvg(m => m.avgSplit500, m => m.totalElapsedS),
+    points:         mergedPoints,
+    hasGps:         sorted.some(({ meta }) => meta.hasGps),
+    hasHeartRate:   sorted.some(({ meta }) => meta.hasHeartRate),
+    hasPower:       sorted.some(({ meta }) => meta.hasPower),
+    hasCatchAngle:  sorted.some(({ meta }) => meta.hasCatchAngle),
+    source:         "NK SpeedCoach",
+  };
+}
+
+/** Merge multiple FIT files (Garmin, Apple Watch, etc.) into a single
+ *  FitMeta. Sorted by `startTime` when present (FIT always has it), else
+ *  filename. Mixes outdoor + indoor pieces — sport flags become "Mixed"
+ *  if they differ across files. */
+function concatFitMetas(items: { meta: FitMeta; fileName: string }[]): FitMeta {
+  if (items.length === 1) return items[0].meta;
+  const sorted = [...items].sort((a, b) => {
+    const ta = a.meta.startTime?.getTime() ?? 0;
+    const tb = b.meta.startTime?.getTime() ?? 0;
+    if (ta && tb && ta !== tb) return ta - tb;
+    return a.fileName.localeCompare(b.fileName);
+  });
+  const gpx: FitMeta["gpxPoints"] = [];
+  const pace: FitMeta["pacePoints"] = [];
+  const hr: FitMeta["hrPoints"] = [];
+  const spm: FitMeta["strokeRatePoints"] = [];
+  let offset = 0;
+  const offsetTimes = <T extends { time: number }>(arr: T[], add: number): T[] =>
+    arr.map(p => ({ ...p, time: p.time + add }));
+  for (const { meta } of sorted) {
+    gpx.push(...offsetTimes(meta.gpxPoints, offset));
+    pace.push(...offsetTimes(meta.pacePoints, offset));
+    hr.push(...offsetTimes(meta.hrPoints, offset));
+    spm.push(...offsetTimes(meta.strokeRatePoints, offset));
+    offset += (meta.totalElapsedTime ?? 0) + 1;
+  }
+  const weightedAvg = (sel: (m: FitMeta) => number | undefined) => {
+    let num = 0, den = 0;
+    for (const { meta } of sorted) {
+      const v = sel(meta); const w = meta.totalElapsedTime ?? 0;
+      if (v && w > 0) { num += v * w; den += w; }
+    }
+    return den > 0 ? num / den : undefined;
+  };
+  const sumOpt = (sel: (m: FitMeta) => number | undefined) => {
+    let total = 0; let any = false;
+    for (const { meta } of sorted) { const v = sel(meta); if (v) { total += v; any = true; } }
+    return any ? total : undefined;
+  };
+  const maxOpt = (sel: (m: FitMeta) => number | undefined) => {
+    let m: number | undefined; for (const { meta } of sorted) { const v = sel(meta); if (v && (m === undefined || v > m)) m = v; }
+    return m;
+  };
+  const sports = new Set(sorted.map(s => s.meta.sport).filter(Boolean));
+  const subSports = new Set(sorted.map(s => s.meta.subSport).filter(Boolean));
+  return {
+    sport:           sports.size > 1 ? "Mixed" : sorted[0].meta.sport,
+    subSport:        subSports.size > 1 ? "Mixed" : sorted[0].meta.subSport,
+    startTime:       sorted[0].meta.startTime,
+    totalDistance:   sumOpt(m => m.totalDistance),
+    totalElapsedTime:sumOpt(m => m.totalElapsedTime),
+    avgHeartRate:    weightedAvg(m => m.avgHeartRate),
+    maxHeartRate:    maxOpt(m => m.maxHeartRate),
+    avgSpeed:        weightedAvg(m => m.avgSpeed),
+    avgCadence:      weightedAvg(m => m.avgCadence),
+    hasHeartRate:    sorted.some(s => s.meta.hasHeartRate),
+    hasGps:          sorted.some(s => s.meta.hasGps),
+    hasStrokeRate:   sorted.some(s => s.meta.hasStrokeRate),
+    gpxPoints:       gpx,
+    pacePoints:      pace,
+    hrPoints:        hr,
+    strokeRatePoints:spm,
+  };
+}
+
 // Quick summary for overview cards (lightweight stroke count, no full analysis).
 // Prefers device-truth (NK SpeedCoach totals, then FIT cadence) when available.
 function quickSummary(data: DataPoint[], nkMeta?: NkMeta, fitMeta?: FitMeta): SessionRecord["summary"] {
@@ -981,63 +1121,66 @@ export default function Analyzer() {
     const nkCsvs = classified.filter(c => c.kind === "nk-csv").map(c => c.file);
     const fits   = classified.filter(c => c.kind === "fit").map(c => c.file);
 
-    // Merge mode requires at most one of each non-accelerometer source. If the
-    // user drops several of the same kind we treat them as separate workouts.
-    const isMergeMode =
-      classified.length > 1 &&
-      excels.length <= 1 && nkCsvs.length <= 1 && fits.length <= 1;
-
-    if (!isMergeMode) {
-      // Batch mode — process every file independently as its own session.
-      for (const { file, kind } of classified) {
-        await processSingleFile(file, kind);
-      }
+    // Single file → just process it directly with no merge overhead.
+    if (classified.length === 1) {
+      await processSingleFile(classified[0].file, classified[0].kind);
       return;
     }
 
-    // ── Merge mode ─────────────────────────────────────────────────────────
-    // Pick a primary file in priority: excel > nk-csv > fit. Primary supplies the
-    // session's raw time-series `data`; the others attach as fitMeta / nkMeta.
-    let primaryData: DataPoint[] = [];
-    let deviceLabels: [string, string] = ["Sensor 1", "Sensor 2"];
-    let fileName = "";
-    let fitMeta: FitMeta | undefined;
-    let nkMeta: NkMeta | undefined;
-
-    // Parse every dropped file first, then pick the primary by explicit
-    // priority: excel > nk-csv > fit. (FIT-vs-NK ordering matters when no
-    // accelerometer file is present.)
-    let excelParsed: { data: DataPoint[]; deviceLabels: [string, string] } | null = null;
-    let fitParsed: Awaited<ReturnType<typeof parseFitFile>> | null = null;
-    let nkParsed: Awaited<ReturnType<typeof parseNkCsvFile>> | null = null;
+    // ── Merge mode (always, when ≥2 files staged together) ────────────────
+    // The user explicitly grouped these in one upload, so we treat the whole
+    // batch as a single workout — even with multiple of the same kind
+    // (e.g. a SpeedCoach that died mid-row + a fresh restart, or two FIT
+    // pieces from a broken-up session). Files of the same kind are
+    // concatenated as sequential pieces by the concat* helpers; files of
+    // different kinds attach as nkMeta / fitMeta on the same session.
+    let excelParsedList: { data: DataPoint[]; deviceLabels: [string, string]; fileName: string }[] = [];
+    let nkParsedList: { meta: NkMeta; fileName: string }[] = [];
+    let fitParsedList: { meta: FitMeta; data: DataPoint[]; deviceLabels: [string, string]; fileName: string }[] = [];
 
     try {
-      if (excels[0]) {
-        excelParsed = await readExcelFile(excels[0]);
-        if (!excelParsed) {
-          toast({ title: "Error", description: `Could not parse ${excels[0].name}`, variant: "destructive" });
+      for (const f of excels) {
+        const r = await readExcelFile(f);
+        if (!r) {
+          toast({ title: "Error", description: `Could not parse ${f.name}`, variant: "destructive" });
           return;
         }
+        excelParsedList.push({ ...r, fileName: f.name });
       }
-      if (nkCsvs[0]) nkParsed = await parseNkCsvFile(nkCsvs[0]);
-      if (fits[0])   fitParsed = await parseFitFile(fits[0]);
+      for (const f of nkCsvs) nkParsedList.push(await parseNkCsvFile(f));
+      for (const f of fits)   fitParsedList.push(await parseFitFile(f));
     } catch (err) {
       console.error(err);
       toast({ title: "Error parsing one of the files", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
       return;
     }
 
-    // Attach all non-primary metas regardless of which file becomes primary.
-    if (fitParsed) fitMeta = fitParsed.meta;
-    if (nkParsed)  nkMeta  = nkParsed.meta;
+    // Build the concatenated non-primary metas first so downstream display
+    // and analysis see one unified series regardless of how many files
+    // contributed to it.
+    const fitMeta: FitMeta | undefined = fitParsedList.length > 0
+      ? concatFitMetas(fitParsedList.map(f => ({ meta: f.meta, fileName: f.fileName })))
+      : undefined;
+    const nkMeta: NkMeta | undefined = nkParsedList.length > 0
+      ? concatNkMetas(nkParsedList.map(n => ({ meta: n.meta, fileName: n.fileName })))
+      : undefined;
 
-    // Pick primary by priority excel > nk > fit.
-    if (excelParsed) {
-      primaryData = excelParsed.data;
-      deviceLabels = excelParsed.deviceLabels;
-      fileName = excels[0].name;
-    } else if (nkParsed) {
-      primaryData = nkParsed.meta.points.map(p => ({
+    // Pick primary raw-waveform series by priority excel > nk > fit. Same-
+    // kind files are concatenated end-to-end with a 1 s gap so the analyzer
+    // sees one continuous workout. Excel wins because only it carries the
+    // raw accelerometer signal needed for symmetry, force, oar angles, etc.
+    let primaryData: DataPoint[] = [];
+    let deviceLabels: [string, string] = ["Sensor 1", "Sensor 2"];
+    let fileName = "";
+    if (excelParsedList.length > 0) {
+      primaryData = concatDataPoints(excelParsedList.map(e => e.data));
+      deviceLabels = excelParsedList[0].deviceLabels;
+      fileName = excelParsedList.length === 1
+        ? excelParsedList[0].fileName
+        : `${excelParsedList[0].fileName} + ${excelParsedList.length - 1} more`;
+    } else if (nkMeta) {
+      // Build the raw-waveform stand-in from concatenated NK points.
+      primaryData = nkMeta.points.map(p => ({
         time: p.time,
         s1x: p.speedMs ?? 0, s1y: 0, s1z: 0,
         s2x: (p.spm ?? 0) / 10, s2y: (p.heartRate ?? 0) / 100, s2z: 0,
@@ -1045,11 +1188,15 @@ export default function Analyzer() {
         s2mag: (p.spm ?? 0) / 10,
       }));
       deviceLabels = ["NK GPS", "NK Stroke"];
-      fileName = nkParsed.fileName;
-    } else if (fitParsed) {
-      primaryData = fitParsed.data;
-      deviceLabels = fitParsed.deviceLabels;
-      fileName = fitParsed.fileName;
+      fileName = nkParsedList.length === 1
+        ? nkParsedList[0].fileName
+        : `${nkParsedList[0].fileName} + ${nkParsedList.length - 1} more`;
+    } else if (fitParsedList.length > 0) {
+      primaryData = concatDataPoints(fitParsedList.map(f => f.data));
+      deviceLabels = fitParsedList[0].deviceLabels;
+      fileName = fitParsedList.length === 1
+        ? fitParsedList[0].fileName
+        : `${fitParsedList[0].fileName} + ${fitParsedList.length - 1} more`;
     }
 
     if (primaryData.length === 0) {
@@ -1071,12 +1218,19 @@ export default function Analyzer() {
     setSessions(prev => [...prev, newSession]);
     setActiveSessionId(newSession.id);
     setWorkoutDescription("");
+    // Build a human description showing piece counts per kind when several
+    // files of the same kind were stitched together.
+    const part = (n: number, singular: string) => n === 0 ? null : n === 1 ? singular : `${n}× ${singular}`;
     const sources = [
-      excels[0] && "Accelerometer",
-      nkCsvs[0] && "NK SpeedCoach",
-      fits[0] && "Garmin/FIT",
+      part(excelParsedList.length, "Accelerometer"),
+      part(nkParsedList.length,    "NK SpeedCoach"),
+      part(fitParsedList.length,   "Garmin/FIT"),
     ].filter(Boolean).join(" + ");
-    toast({ title: "Merged session created", description: sources });
+    const totalFiles = excelParsedList.length + nkParsedList.length + fitParsedList.length;
+    toast({
+      title: `${totalFiles} files merged into one workout`,
+      description: sources,
+    });
     if (isSignedIn) {
       saveSessionRef.current?.(newSession, uploadVisibility).catch(() => {});
     }
@@ -3557,20 +3711,11 @@ export default function Analyzer() {
             <div className="flex items-center justify-between gap-2">
               <p className="text-sm font-semibold">
                 {stagedFiles.length} file{stagedFiles.length === 1 ? "" : "s"} ready
-                {(() => {
-                  const counts = stagedFiles.reduce((acc, s) => { acc[s.kind] = (acc[s.kind] ?? 0) + 1; return acc; }, {} as Record<string, number>);
-                  const willMerge =
-                    stagedFiles.length > 1 &&
-                    (counts.excel ?? 0) <= 1 &&
-                    (counts["nk-csv"] ?? 0) <= 1 &&
-                    (counts.fit ?? 0) <= 1 &&
-                    (counts.unknown ?? 0) === 0;
-                  return (
-                    <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      {willMerge ? "→ will merge into one session" : stagedFiles.length > 1 ? "→ will load as separate sessions" : ""}
-                    </span>
-                  );
-                })()}
+                {stagedFiles.length > 1 && stagedFiles.every(s => s.kind !== "unknown") && (
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                    → will merge into one workout (same-kind files stitched as sequential pieces)
+                  </span>
+                )}
               </p>
               <Button variant="ghost" size="sm" onClick={clearStagedFiles} disabled={isProcessingStaged}>Clear all</Button>
             </div>
