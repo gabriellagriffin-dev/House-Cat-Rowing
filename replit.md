@@ -47,8 +47,7 @@ A rowing performance analysis app where users upload Excel accelerometer files f
 ## Product
 
 - Public landing page → Clerk sign-in/sign-up → /app (analyzer)
-- **Workouts tab**: session cards with Save to account / privacy toggle (private ↔ team-shared)
-- **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in
+- **Upload tab**: boat config + description + Excel drag-drop; auto-saves summary on upload when signed in. After upload the full analyzer dashboard opens directly (the old in-session "Workouts" list tab was removed — Past Workouts covers persisted sessions and avoids the duplicate UI)
 - **Trends & Diagnostics tab**: comparison table + trend charts across all sessions
 - **Team tab**: create team (get invite code) / join team (enter code) / view members; coaches see all team-shared sessions
 - **Live Row tab**: pairs Bluetooth boat/oar/stroke-coach sensors via Web Bluetooth (Chrome/Edge/Opera only; Safari/iOS fallback message), shows live packet count + hex/numeric preview per device slot derived from the active boat config; Start/Stop recording downloads a JSON capture (`live-row-<iso>.json`) and emits a toast — protocol decoding to a full session is a follow-up

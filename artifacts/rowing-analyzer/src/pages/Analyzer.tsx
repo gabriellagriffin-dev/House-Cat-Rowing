@@ -538,7 +538,7 @@ export default function Analyzer() {
       || (c.sensorSeat ?? 1) !== 1;
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
-  const [activeTab, setActiveTab]             = useState<"workouts" | "upload" | "trends" | "past" | "team" | "crew" | "live">("upload");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "crew" | "live">("upload");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
@@ -1359,7 +1359,7 @@ export default function Analyzer() {
   // ── Past-workout charts view ──────────────────────────────────────────────
   // When the active session is a saved past workout with no raw data but does
   // have stored chart series, render a read-only viewer with the main charts.
-  if (activeTab === "workouts" && activeSession && activeSession.fromAccount && activeSession.data.length === 0 && activeSession.summary.series) {
+  if (activeSession && activeSession.fromAccount && activeSession.data.length === 0 && activeSession.summary.series) {
     const sm     = activeSession.summary;
     const series = sm.series!;
     const dateStr = activeSession.createdAt
@@ -2387,7 +2387,7 @@ export default function Analyzer() {
       return (
       <Card
         className={`transition-colors group ${isSummaryOnly ? "cursor-default opacity-80 hover:border-border" : "cursor-pointer hover:border-primary/60"}`}
-        onClick={() => { if (!isSummaryOnly) { setActiveSessionId(s.id); setActiveTab("workouts"); } }}>
+        onClick={() => { if (!isSummaryOnly) { setActiveSessionId(s.id); } }}>
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between gap-2">
             <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
@@ -2501,40 +2501,7 @@ export default function Analyzer() {
     };
 
     // ── Tab content definitions ───────────────────────────────────────────────
-    const localSessions = sessions.filter(s => !s.fromAccount);
     const pastSessions  = sessions.filter(s =>  s.fromAccount);
-
-    const WorkoutsTab = (
-      <div className="space-y-6">
-        {localSessions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center text-center py-20 gap-4">
-            <div className="h-16 w-16 bg-muted rounded-full flex items-center justify-center">
-              <Activity className="h-8 w-8 text-muted-foreground" />
-            </div>
-            <div>
-              <p className="font-semibold text-foreground">No workouts this session</p>
-              <p className="text-sm text-muted-foreground mt-1">Upload a file to start analysing. Previously saved sessions appear in Past Workouts.</p>
-            </div>
-            <div className="flex gap-2 flex-wrap justify-center">
-              <Button onClick={() => setActiveTab("upload")}><UploadCloud className="h-4 w-4 mr-2" /> Upload Workout</Button>
-              {isSignedIn && <Button variant="outline" onClick={() => setActiveTab("past")}><CloudCheck className="h-4 w-4 mr-2" /> Past Workouts</Button>}
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">{localSessions.length} workout{localSessions.length !== 1 ? "s" : ""} this session</h2>
-              <Button variant="outline" size="sm" onClick={() => setActiveTab("upload")}>
-                <UploadCloud className="h-4 w-4 mr-2" /> Add Workout
-              </Button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {localSessions.map(s => <SessionCard key={s.id} s={s} />)}
-            </div>
-          </>
-        )}
-      </div>
-    );
 
     // ── Past Workouts tab ─────────────────────────────────────────────────────
     const PastWorkoutsTab = (
@@ -2578,7 +2545,7 @@ export default function Analyzer() {
                 return (
                   <Card key={s.id}
                     className={`flex flex-col group transition-colors ${canOpen ? "cursor-pointer hover:border-primary/60" : ""}`}
-                    onClick={canOpen ? () => { setActiveSessionId(s.id); setActiveTab("workouts"); } : undefined}>
+                    onClick={canOpen ? () => { setActiveSessionId(s.id); setActiveTab("past"); } : undefined}>
                     <CardHeader className="pb-2">
                       <div className="flex items-start justify-between gap-2">
                         <CardTitle className="text-sm font-semibold truncate">
@@ -2949,7 +2916,6 @@ export default function Analyzer() {
 
     // ── Tab bar shell ─────────────────────────────────────────────────────────
     const tabs = [
-      { id: "workouts" as const, label: "Workouts",            count: localSessions.length },
       { id: "upload"   as const, label: "Upload" },
       { id: "live"     as const, label: "Live Row" },
       { id: "trends"   as const, label: "Trends & Diagnostics" },
@@ -3001,7 +2967,6 @@ export default function Analyzer() {
         </header>
 
         <main className="container mx-auto px-4 py-8">
-          {activeTab === "workouts" && WorkoutsTab}
           {activeTab === "upload"   && UploadTab}
           {activeTab === "live"     && (
             <LiveRowPanel
@@ -3071,8 +3036,8 @@ export default function Analyzer() {
         <div className="container mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => { setActiveSessionId(null); setActiveTab("workouts"); }}>
-              ← Workouts
+              onClick={() => { setActiveSessionId(null); setActiveTab("past"); }}>
+              ← Past Workouts
             </Button>
             <div className="w-px h-5 bg-border shrink-0" />
             <Activity className="text-primary h-4 w-4 shrink-0" />
