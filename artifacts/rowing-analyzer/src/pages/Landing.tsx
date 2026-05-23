@@ -11,7 +11,7 @@ export default function Landing() {
         <div className="container mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Activity className="text-primary h-5 w-5" />
-            <span className="font-bold text-foreground">Rowing Analyzer</span>
+            <span className="font-bold text-foreground">House Cat Rowing</span>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setLocation("/about")}>How it works</Button>

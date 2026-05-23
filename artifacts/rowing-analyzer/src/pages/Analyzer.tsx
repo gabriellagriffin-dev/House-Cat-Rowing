@@ -3060,7 +3060,7 @@ export default function Analyzer() {
           <div className="container mx-auto px-4 h-14 flex items-center justify-between gap-4">
             <div className="flex items-center gap-2 shrink-0">
               <Activity className="text-primary h-5 w-5" />
-              <span className="font-semibold text-base">Rowing Analyzer</span>
+              <span className="font-semibold text-base">House Cat Rowing</span>
             </div>
             {/* Tab nav */}
             <nav className="flex items-center gap-1 flex-1 justify-center">
@@ -3081,7 +3081,7 @@ export default function Analyzer() {
               ))}
             </nav>
             <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => setLocation("/about")} title="How to use Rowing Analyzer">
+              onClick={() => setLocation("/about")} title="How to use House Cat Rowing">
               <HelpCircle className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Help</span>
             </Button>
             {isSignedIn && accountUser && (

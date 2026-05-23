@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Rowing Analyzer",
+    "name": "House Cat Rowing",
     "slug": "rowing-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -16,8 +16,8 @@
     "ios": {
       "supportsTablet": false,
       "infoPlist": {
-        "NSBluetoothAlwaysUsageDescription": "Rowing Analyzer uses Bluetooth to connect to WitMotion accelerometers, NK Stroke Coach, and Garmin heart rate monitor for live stroke analysis.",
-        "NSBluetoothPeripheralUsageDescription": "Rowing Analyzer uses Bluetooth to connect to rowing sensors."
+        "NSBluetoothAlwaysUsageDescription": "House Cat Rowing uses Bluetooth to connect to WitMotion accelerometers, NK Stroke Coach, and Garmin heart rate monitor for live stroke analysis.",
+        "NSBluetoothPeripheralUsageDescription": "House Cat Rowing uses Bluetooth to connect to rowing sensors."
       }
     },
     "android": {

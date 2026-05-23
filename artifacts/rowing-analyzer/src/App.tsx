@@ -153,7 +153,7 @@ function ClerkProviderWithRoutes() {
       signInUrl={`${basePath}/sign-in`}
       signUpUrl={`${basePath}/sign-up`}
       localization={{
-        signIn: { start: { title: "Welcome back", subtitle: "Sign in to your Rowing Analyzer account" } },
+        signIn: { start: { title: "Welcome back", subtitle: "Sign in to your House Cat Rowing account" } },
         signUp: { start: { title: "Create account", subtitle: "Start analysing your rowing sessions" } },
       }}
       routerPush={(to) => setLocation(stripBase(to))}

@@ -127,7 +127,7 @@ export default function ProfileScreen() {
           <Feather name="activity" size={32} color="#fff" />
         </View>
         <Text style={[styles.appName, { color: colors.foreground }]}>
-          Rowing Analyzer
+          House Cat Rowing
         </Text>
         <Text style={[styles.appSub, { color: colors.mutedForeground }]}>
           NK SpeedCoach data analysis

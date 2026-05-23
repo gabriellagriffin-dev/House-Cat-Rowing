@@ -1,6 +1,6 @@
-# Rowing Analyzer
+# House Cat Rowing
 
-A rowing performance analysis app where users upload Excel accelerometer files from boat/oar sensors and get detailed insights — stroke rate, catch/finish angles, rest detection, fatigue trends, and team sharing.
+A rowing performance analysis app (formerly "Rowing Analyzer") where users upload Excel accelerometer files from boat/oar sensors and get detailed insights — stroke rate, catch/finish angles, rest detection, fatigue trends, and team sharing. Internal workspace package names still use `rowing-analyzer` / `rowing-mobile` — only the user-visible product name changed.
 
 ## Run & Operate
 

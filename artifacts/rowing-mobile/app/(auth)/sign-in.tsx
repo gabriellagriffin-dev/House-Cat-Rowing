@@ -192,7 +192,7 @@ export default function SignInScreen() {
           <View style={[styles.brandIcon, { backgroundColor: PRIMARY }]}>
             <Feather name="activity" size={26} color="#fff" />
           </View>
-          <Text style={[styles.brandName, { color: fg }]}>Rowing Analyzer</Text>
+          <Text style={[styles.brandName, { color: fg }]}>House Cat Rowing</Text>
         </View>
 
         <View style={[styles.card, { backgroundColor: card, borderColor: border }]}>

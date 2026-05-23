@@ -128,7 +128,7 @@ export default function About() {
         <div className="container mx-auto px-4 h-14 flex items-center justify-between">
           <button onClick={() => setLocation("/")} className="flex items-center gap-2">
             <Activity className="text-primary h-5 w-5" />
-            <span className="font-bold text-foreground">Rowing Analyzer</span>
+            <span className="font-bold text-foreground">House Cat Rowing</span>
           </button>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setLocation("/")}>Home</Button>
@@ -141,7 +141,7 @@ export default function About() {
         <div className="text-center space-y-3 mb-10">
           <div className="inline-flex items-center gap-2 text-sm font-medium px-3 py-1.5 rounded-full border"
             style={{ background: "hsl(186 82% 32% / 0.08)", color: "hsl(186 82% 28%)", borderColor: "hsl(186 82% 32% / 0.2)" }}>
-            <HelpCircle className="h-3.5 w-3.5" /> How to use Rowing Analyzer
+            <HelpCircle className="h-3.5 w-3.5" /> How to use House Cat Rowing
           </div>
           <h1 className="text-4xl font-bold text-foreground tracking-tight">Everything you need to know</h1>
           <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
@@ -294,7 +294,7 @@ export default function About() {
       </main>
 
       <footer className="border-t bg-card/50 py-6 text-center text-xs text-muted-foreground">
-        Rowing Analyzer — built for crews who like to know exactly what happened on the water.
+        House Cat Rowing — built for crews who like to know exactly what happened on the water.
       </footer>
     </div>
   );
