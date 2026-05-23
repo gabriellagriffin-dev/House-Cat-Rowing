@@ -1,6 +1,7 @@
+import { useAuth, useUser } from "@clerk/expo";
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useState } from "react";
 import {
   Alert,
@@ -69,7 +70,32 @@ function SettingsRow({
 export default function ProfileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { signOut } = useAuth();
+  const { user } = useUser();
   const [sessionCount, setSessionCount] = useState(0);
+
+  // Confirm-and-sign-out flow. After signing out Clerk clears the session
+  // cookie and the auth guard on (tabs) will bounce us to (auth)/sign-in,
+  // but we also explicitly route there so there's no flicker on web.
+  const handleSignOut = () => {
+    Alert.alert("Sign out", "You'll need to sign back in to access your account.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Sign out",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await signOut();
+            router.replace("/(auth)/sign-in");
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Please try again.";
+            Alert.alert("Sign out failed", message);
+          }
+        },
+      },
+    ]);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -171,8 +197,39 @@ export default function ProfileScreen() {
         </View>
       </View>
 
-      {/* Sections */}
+      {/* Account section — shows the signed-in identity + sign-out. */}
       <View style={[styles.section, { marginTop: 12 }]}>
+        <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>
+          ACCOUNT
+        </Text>
+        <View
+          style={[
+            styles.sectionCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+              borderRadius: colors.radius + 2,
+            },
+          ]}
+        >
+          <SettingsRow
+            icon="user"
+            label={user?.primaryEmailAddress?.emailAddress ?? user?.username ?? "Signed in"}
+            sublabel={user?.fullName ? user.fullName : "Tap sign out to switch accounts"}
+            showChevron={false}
+          />
+          <SettingsRow
+            icon="log-out"
+            label="Sign out"
+            sublabel="End this session on this device"
+            onPress={handleSignOut}
+            destructive
+          />
+        </View>
+      </View>
+
+      {/* Sections */}
+      <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.mutedForeground }]}>
           DATA
         </Text>
