@@ -4706,16 +4706,17 @@ export default function Analyzer() {
           const showFitDistKpi   = !!(fm.totalDistance && fm.totalDistance > 0) && !nkHasDistance;
           const showFitPaceChart = fm.pacePoints.length > 1 && !nkHasGps;
           const showFitSpmChart  = fm.hasStrokeRate && fm.strokeRatePoints.length > 1 && !nkHasSpm;
-          // Cross-check note when both sources reported GPS distance.
+          // Cross-check note when both sources reported GPS distance — kept as
+          // a single muted line within the unified workout view so the rower
+          // can sanity-check NK vs Garmin GPS without seeing two parallel
+          // dashboards.
           let crossCheckNote: string | null = null;
           if (nkHasDistance && fm.totalDistance && fm.totalDistance > 0) {
             const nkKm = (nm!.totalDistanceM as number) / 1000;
             const fitKm = fm.totalDistance / 1000;
             const diffPct = Math.abs(fitKm - nkKm) / Math.max(nkKm, 0.001) * 100;
             const agreement = diffPct < 3 ? "agrees within 3%" : diffPct < 8 ? `differs by ${diffPct.toFixed(0)}%` : `differs by ${diffPct.toFixed(0)}% — possible GPS quality issue`;
-            crossCheckNote = `Garmin GPS distance: ${fitKm.toFixed(2)} km (${agreement} of the NK reading shown below).`;
-          } else if (nkHasGps && fm.pacePoints.length > 1 && !showFitPaceChart) {
-            crossCheckNote = "Pace shown in the NK panel below — NK is mounted on the boat so it's the canonical source.";
+            crossCheckNote = `Garmin GPS distance: ${fitKm.toFixed(2)} km (${agreement} of the boat-mounted NK reading used above).`;
           }
           const formatPace = (per500: number) => {
             if (!per500 || per500 <= 0) return "—";
@@ -4723,69 +4724,11 @@ export default function Analyzer() {
             const s = Math.round(per500 % 60);
             return `${m}:${String(s).padStart(2, "0")} /500m`;
           };
-          // If everything in this block would be hidden, render nothing rather
-          // than an empty header — happens when NK fully shadows a FIT file
-          // that also had no heart-rate data.
-          const hasAnyContent = fm.hasHeartRate || showFitPaceKpi || showFitSpmKpi || showFitDistKpi || showFitPaceChart || showFitSpmChart || crossCheckNote;
+          // If everything in this block would be hidden, render nothing.
+          const hasAnyContent = fm.hasHeartRate || showFitPaceChart || showFitSpmChart || crossCheckNote;
           if (!hasAnyContent) return null;
           return (
             <div className="space-y-4">
-              {/* Summary badges */}
-              <div className="flex flex-wrap gap-2 items-center">
-                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Fitness tracker data</span>
-                {fm.hasHeartRate && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <HeartPulse className="h-3 w-3" /> Heart rate
-                  </span>
-                )}
-                {fm.hasGps && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <MapPin className="h-3 w-3" /> GPS pace
-                  </span>
-                )}
-                {fm.hasStrokeRate && (
-                  <span className="inline-flex items-center gap-1 text-xs bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20 rounded-full px-2.5 py-0.5 font-medium">
-                    <Gauge className="h-3 w-3" /> Stroke rate
-                  </span>
-                )}
-              </div>
-
-              {/* FIT KPI row */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {fm.hasHeartRate && fm.avgHeartRate && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg HR</p>
-                      <p className="text-lg font-bold mt-1 text-red-500">{Math.round(fm.avgHeartRate)} <span className="text-xs font-normal text-muted-foreground">bpm</span></p>
-                      {fm.maxHeartRate && <p className="text-xs text-muted-foreground">Max {Math.round(fm.maxHeartRate)} bpm</p>}
-                    </CardContent>
-                  </Card>
-                )}
-                {showFitPaceKpi && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Pace</p>
-                      <p className="text-lg font-bold mt-1 text-blue-500 tabular-nums">{formatPace(500 / fm.avgSpeed!)}</p>
-                    </CardContent>
-                  </Card>
-                )}
-                {showFitSpmKpi && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Avg Stroke Rate</p>
-                      <p className="text-lg font-bold mt-1 text-green-600">{Math.round(fm.avgCadence!)} <span className="text-xs font-normal text-muted-foreground">spm</span></p>
-                    </CardContent>
-                  </Card>
-                )}
-                {showFitDistKpi && (
-                  <Card>
-                    <CardContent className="p-4">
-                      <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Distance</p>
-                      <p className="text-lg font-bold mt-1 text-primary">{(fm.totalDistance! / 1000).toFixed(2)} <span className="text-xs font-normal text-muted-foreground">km</span></p>
-                    </CardContent>
-                  </Card>
-                )}
-              </div>
               {crossCheckNote && (
                 <p className="text-xs text-muted-foreground italic px-1">{crossCheckNote}</p>
               )}
