@@ -207,11 +207,22 @@ feather  = acos(ratio) × 180/π`}</Block>,
         ),
       },
       {
-        name: "Pitch & feather consistency",
+        name: "Pitch consistency",
         units: "% CV",
-        what: "Same coefficient-of-variation formula as arc consistency, applied to per-stroke pitch and feather values respectively.",
-        inputs: "All strokes with a valid (non-sentinel) reading.",
+        what: "Same coefficient-of-variation formula as arc consistency, applied to per-stroke handle pitch.",
+        inputs: "All strokes with a valid (non-sentinel) pitch reading.",
         formula: <Block>{`CV% = (sd / mean) × 100`}</Block>,
+      },
+      {
+        name: "Feather (timing) consistency",
+        units: "% CV",
+        what: "How consistent the rower is at starting the feather once the blade is out of the water — normalised to the stroke period. Reported as the coefficient of variation of (tap-down time / stroke cycle length), so a 250 ms feather is judged differently at 32 spm than at 18 spm. Only steady-state strokes contribute (drills and rate ramps are excluded).",
+        inputs: "Per-stroke tapDownTimeS (must be > 0) and cycleSec = driveSec + recoverySec (must be > 0). Need at least 3 steady-state strokes that satisfy both.",
+        formula: <Block>{`ratioᵢ   = tapDownTimeSᵢ / cycleSecᵢ          (steady, feathered strokes only)
+meanR    = (Σ ratioᵢ) / n
+sdR      = √(Σ (ratioᵢ − meanR)² / n)
+featherCV% = sdR / meanR × 100`}</Block>,
+        notes: <>&lt; 12% very consistent · 12 – 25% moderate · &gt; 25% erratic. Suppressed (— in the tile) when fewer than 3 steady feathered strokes have a measurable tap-down time.</>,
       },
       {
         name: "Drive % (duty cycle)",

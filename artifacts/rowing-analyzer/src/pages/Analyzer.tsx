@@ -2647,15 +2647,28 @@ export default function Analyzer() {
     // kicks in when the rower simply isn't feathering — exactly the regime
     // where the raw CV is meaningless anyway.
     const featherCVPct = (() => {
-      // Steady strokes only — drills (squared blades, pause drills) and rate
-      // ramps wreck stroke-to-stroke feather angle in ways that don't
-      // reflect the rower's technique under normal rowing.
-      const vals = steadyStrokes.filter(s => s.featherDeg >= 0).map(s => s.featherDeg);
-      if (vals.length === 0) return 0;
-      const m = meanOf(vals);
-      const s = stdOf(vals, m);
-      const denom = Math.max(m, 15);
-      return Math.round((s / denom) * 1000) / 10;
+      // Feather TIMING consistency, normalised to stroke period. Per the
+      // user's coaching brief, what matters isn't the variability of the
+      // feather ANGLE (rowers are pretty consistent at "fully feathered") —
+      // it's how consistently the rower starts feathering once the blade is
+      // out of the water, and how that timing scales with stroke rate. At
+      // 32 spm a 250 ms feather is "late"; at 18 spm it's perfectly fine.
+      // So we report CV of (tapDownTimeS / cycleSec) — a unit-free ratio of
+      // "fraction of the stroke cycle spent extracting + rotating" — across
+      // steady-state strokes only (drills / rate ramps are excluded for the
+      // same reason as the other CV metrics).
+      const ratios: number[] = [];
+      for (const s of steadyStrokes) {
+        if (s.tapDownTimeS <= 0) continue;
+        const cycle = s.driveSec + s.recoverySec;
+        if (cycle <= 0) continue;
+        ratios.push(s.tapDownTimeS / cycle);
+      }
+      if (ratios.length < 3) return 0;
+      const m = meanOf(ratios);
+      if (m <= 0) return 0;
+      const sd = stdOf(ratios, m);
+      return Math.round((sd / m) * 1000) / 10;
     })();
 
     // ── Boat-as-ground: rower-boat sync, catch impact, recovery smoothness ──
@@ -6006,12 +6019,13 @@ export default function Analyzer() {
                 },
                 {
                   label: "Feather Consistency",
-                  value: fmt(stats.featherCVPct.toFixed(1), "% CV"),
+                  value: (v && stats.featherCVPct > 0) ? `${stats.featherCVPct.toFixed(1)}% CV` : "—",
                   sub: !v ? "No oar sensor signal"
-                    : stats.featherCVPct < 12 ? "Very consistent feather"
-                    : stats.featherCVPct < 25 ? "Moderate variability"
-                    : "Erratic feather",
-                  color: !v ? "text-muted-foreground"
+                    : stats.featherCVPct === 0 ? "Need feathered strokes"
+                    : stats.featherCVPct < 12 ? "Very consistent feather timing"
+                    : stats.featherCVPct < 25 ? "Moderate timing variability"
+                    : "Erratic feather timing",
+                  color: !v || stats.featherCVPct === 0 ? "text-muted-foreground"
                     : stats.featherCVPct < 12 ? "text-green-600 dark:text-green-400"
                     : stats.featherCVPct < 25 ? "text-orange-500"
                     : "text-red-500",
