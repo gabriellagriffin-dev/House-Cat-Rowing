@@ -29,7 +29,7 @@ const Block = ({ children }: { children: React.ReactNode }) => (
   <pre className="mt-2 mb-1 p-3 rounded-md bg-muted text-foreground text-xs leading-relaxed font-mono overflow-x-auto whitespace-pre-wrap">{children}</pre>
 );
 
-const SECTIONS: Section[] = [
+export const METHODOLOGY_SECTIONS: Section[] = [
   {
     icon: Activity,
     title: "Stroke detection & timing",
@@ -447,7 +447,7 @@ export default function Methodology() {
 
       {/* Sections */}
       <section className="container mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pb-16 space-y-10">
-        {SECTIONS.map(({ icon: Icon, title, blurb, metrics }) => (
+        {METHODOLOGY_SECTIONS.map(({ icon: Icon, title, blurb, metrics }) => (
           <div key={title} className="space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">

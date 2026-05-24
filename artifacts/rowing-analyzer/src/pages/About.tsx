@@ -5,7 +5,9 @@ import {
   Anchor, Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { METHODOLOGY_SECTIONS } from "@/pages/Methodology";
+import { Sigma } from "lucide-react";
 
 export default function About() {
   const [, setLocation] = useLocation();
@@ -286,12 +288,69 @@ export default function About() {
           </div>
         </div>
 
+        {/* Methodology — every metric & its math, embedded in-page */}
+        <div id="methodology" className="mt-12 scroll-mt-20">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+              <Sigma className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-2xl font-bold text-foreground">Metrics &amp; methodology</h2>
+              <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
+                Every number on the dashboard is computed in your browser from the raw accelerometer file — no server-side analysis. Below is every metric, what it means, what data it needs, and the exact math used to compute it. <Button variant="link" className="px-1 h-auto py-0 text-sm" onClick={() => setLocation("/methodology")}>Open in full page →</Button>
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                <span className="px-2 py-1 rounded-md bg-muted">s1 = boat / stroke-coach sensor</span>
+                <span className="px-2 py-1 rounded-md bg-muted">s2 = oar sensor</span>
+                <span className="px-2 py-1 rounded-md bg-muted">mag = √(x² + y² + z²)</span>
+                <span className="px-2 py-1 rounded-md bg-muted">CV = std deviation / mean × 100</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-8">
+            {METHODOLOGY_SECTIONS.map(({ icon: Icon, title, blurb, metrics }) => (
+              <div key={title} className="space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-md bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-semibold text-foreground">{title}</h3>
+                    <p className="text-sm text-muted-foreground mt-0.5">{blurb}</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3">
+                  {metrics.map(m => (
+                    <Card key={m.name}>
+                      <CardHeader className="pb-3">
+                        <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                          <CardTitle className="text-base">{m.name}</CardTitle>
+                          {m.units && <span className="text-xs text-muted-foreground font-mono">{m.units}</span>}
+                        </div>
+                        <CardDescription>{m.what}</CardDescription>
+                      </CardHeader>
+                      <CardContent className="pt-0 space-y-2 text-sm">
+                        <p className="text-muted-foreground">
+                          <span className="text-foreground font-medium">Inputs: </span>{m.inputs}
+                        </p>
+                        <div>
+                          <p className="text-foreground font-medium text-sm">Formula</p>
+                          {m.formula}
+                        </div>
+                        {m.notes && <p className="text-xs text-muted-foreground">{m.notes}</p>}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div className="mt-12 text-center flex flex-wrap gap-3 justify-center">
           <Button size="lg" onClick={() => setLocation("/app")}>
             Open the app <ArrowRight className="h-4 w-4 ml-1" />
-          </Button>
-          <Button size="lg" variant="outline" onClick={() => setLocation("/methodology")}>
-            See the math (Methodology)
           </Button>
         </div>
       </main>
