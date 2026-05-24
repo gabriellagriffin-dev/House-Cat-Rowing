@@ -158,7 +158,7 @@ CV%  = (sd / mean) × 100`}</Block>,
     icon: Waves,
     title: "Oar handle pitch & feather",
     blurb:
-      "There is no gyro on the oar — these are accelerometer-derived proxies for handle tilt, not absolute heights. The whole section is gated on the oar sensor actually being live; when it isn't, every card shows '—' instead of fabricated readings.",
+      "There is no gyro on the oar — these are accelerometer-derived proxies for handle tilt, not absolute heights. The whole section is gated on the oar sensor actually being live; when it isn't, every card shows '—' instead of fabricated readings. Per the documented mounting convention, the oar's vertical (tap-down) axis is pinned to the sensor's Y channel — handle pitch and feather both read from s2y. A console warning surfaces when auto-detection would have picked a different axis (rotated mounting).",
     metrics: [
       {
         name: "Catch / finish pitch",

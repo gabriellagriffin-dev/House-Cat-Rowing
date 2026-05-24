@@ -2079,8 +2079,15 @@ export default function Analyzer() {
       const s2Keys = ["s2x", "s2y", "s2z"] as const;
       type S2Key = typeof s2Keys[number];
 
-      // 1. Identify the vertical (gravity-aligned) axis: mean closest to ±g
-      //    AND lowest standard deviation across the session.
+      // 1. Identify the vertical (gravity-aligned) axis. Per the user's
+      //    sensor-mounting convention, the OAR's tap-down / handle-pitch
+      //    height changes happen along the Y axis — Y is the vertical axis
+      //    of the oar sensor. We pin verticalKey = "s2y" so every height,
+      //    tap-down, feather and feather/square sequencing computation
+      //    reads the right channel regardless of which axis happens to look
+      //    most gravity-like in a given file. The auto-detection (mean ≈ ±g,
+      //    low std) is kept as a sanity check that surfaces in the dev
+      //    console when the mounting is rotated.
       const axisInfo = s2Keys.map(k => {
         const vals = data.map(d => d[k]);
         const m = meanOf(vals);
@@ -2088,7 +2095,14 @@ export default function Analyzer() {
       });
       const verticalScore = (a: { mean: number; std: number }) =>
         Math.abs(Math.abs(a.mean) - ANGLE_G) + a.std;
-      const verticalKey = [...axisInfo].sort((a, b) => verticalScore(a) - verticalScore(b))[0].key;
+      const autoVerticalKey = [...axisInfo].sort((a, b) => verticalScore(a) - verticalScore(b))[0].key;
+      const verticalKey: S2Key = "s2y";
+      if (autoVerticalKey !== verticalKey) {
+        // Don't override the user's mounting convention, but make it visible
+        // when a sensor is rotated so the data team can spot it later.
+        // eslint-disable-next-line no-console
+        console.warn(`[oar] Vertical axis pinned to ${verticalKey} per mounting convention, but auto-detect would have picked ${autoVerticalKey} (mean closest to ±g).`);
+      }
       const planeKeys = s2Keys.filter(k => k !== verticalKey) as [S2Key, S2Key];
       const [keyA, keyB] = planeKeys;
 
@@ -2346,7 +2360,7 @@ export default function Analyzer() {
               // the crossing happened AT OR AFTER the finish (a negative
               // crossing means the rower feathered before extracting — that
               // shows up as washing-out in featherLagS, not a tap-down time).
-              if (lag >= 0) strokes[si].tapDownTimeS = Math.round(lag * 1000) / 1000;
+              if (lag > 0) strokes[si].tapDownTimeS = Math.round(lag * 1000) / 1000;
             }
             // squareLeadS: LAST downward crossing (≥45° → <45°) in the window.
             // Walk forward keeping the most recent crossing; positive lead =
@@ -2393,9 +2407,14 @@ export default function Analyzer() {
       // Drive duty cycle. Reference (Labbé et al. 2019): ~40 % drive / 60 %
       // recovery. <35 % usually means rushing the drive (under-applied force);
       // >50 % usually means rushing the recovery / not letting the boat run.
-      const cycle = st.driveSec + st.recoverySec;
-      if (cycle > 0) {
-        st.drivePct = Math.round((st.driveSec / cycle) * 1000) / 10;
+      // Gate on a real next-catch — terminal strokes (or any stroke with a
+      // missing next-catch index) leave recoverySec = 0, which would otherwise
+      // produce a bogus 100 % drive% and bias the session average upward.
+      if (nextC > st.finishIndex && st.recoverySec > 0) {
+        const cycle = st.driveSec + st.recoverySec;
+        if (cycle > 0) {
+          st.drivePct = Math.round((st.driveSec / cycle) * 1000) / 10;
+        }
       }
       // Force-profile flatness during the drive. Paper's coaching ideal is
       // a "force profile as constant as possible" (rectangular), i.e. ratio
