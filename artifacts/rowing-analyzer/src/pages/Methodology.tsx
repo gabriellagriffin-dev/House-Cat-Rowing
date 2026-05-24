@@ -208,7 +208,7 @@ feather  = acos(ratio) × 180/π`}</Block>,
     icon: Scale,
     title: "Symmetry (port / starboard)",
     blurb:
-      "Symmetry compares the rower's two halves of the boat — for sculling it's the two hands, for sweep it's the in-boat balance. 100% = perfect balance, lower = one side is doing more work or is out of phase.",
+      "Symmetry compares the rower's two halves of the boat — for sculling it's the two hands, for sweep it's the in-boat balance. 100% = perfect balance, lower = one side is doing more work or is out of phase. Only computed when the boat config has the oar sensor mode set to \"multiple\" AND at least one sensor is mounted on a port oar AND at least one on a starboard oar. Without contralateral data the number would just be boat-vs-oar magnitude similarity, so every symmetry card (KPI tile, per-stroke chart, Symmetry Over Time, Symmetry by Stroke Rate, per-piece column, strokes-table column) is hidden in single-oar / sweep setups.",
     metrics: [
       {
         name: "Per-stroke symmetry",

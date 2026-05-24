@@ -106,6 +106,7 @@ function generateInsights(m: {
   forceTrendPct: number;
   avgSymmetry: number;
   symTrendPct: number;
+  symmetryMeasurable: boolean;
   popupCount: number;
   popupStrokeCount: number;
 }): Insight[] {
@@ -136,17 +137,22 @@ function generateInsights(m: {
   else
     out.push({ type: "good", text: `Force increased ${m.forceTrendPct.toFixed(0)}% from start to end — good warm-up progression or late-session lift.` });
 
-  if (m.avgSymmetry > 85)
-    out.push({ type: "good", text: `Good boat/oar balance — average symmetry ${m.avgSymmetry.toFixed(1)}% across the session.` });
-  else if (m.avgSymmetry > 70)
-    out.push({ type: "info", text: `Average symmetry ${m.avgSymmetry.toFixed(1)}% — some imbalance between boat and oar sensors. Check blade entry/exit timing.` });
-  else
-    out.push({ type: "warning", text: `Low symmetry (${m.avgSymmetry.toFixed(1)}%) — significant imbalance detected. This may indicate asymmetric technique or a sensor placement issue.` });
+  // Port-vs-starboard symmetry insights are skipped entirely when the boat
+  // config only has one oar instrumented — we can't honestly say anything
+  // about left/right balance from a single oar channel.
+  if (m.symmetryMeasurable) {
+    if (m.avgSymmetry > 85)
+      out.push({ type: "good", text: `Good port/starboard balance — average symmetry ${m.avgSymmetry.toFixed(1)}% across the session.` });
+    else if (m.avgSymmetry > 70)
+      out.push({ type: "info", text: `Average symmetry ${m.avgSymmetry.toFixed(1)}% — some left/right imbalance. Check blade entry/exit timing on each side.` });
+    else
+      out.push({ type: "warning", text: `Low symmetry (${m.avgSymmetry.toFixed(1)}%) — significant left/right imbalance detected.` });
 
-  if (m.symTrendPct < -5)
-    out.push({ type: "warning", text: `Symmetry deteriorated ${Math.abs(m.symTrendPct).toFixed(1)} percentage points over the session — technique may break down as fatigue sets in.` });
-  else if (m.symTrendPct > 5)
-    out.push({ type: "good", text: `Symmetry improved ${m.symTrendPct.toFixed(1)} pp over the session — technique settled and balanced out nicely.` });
+    if (m.symTrendPct < -5)
+      out.push({ type: "warning", text: `Symmetry deteriorated ${Math.abs(m.symTrendPct).toFixed(1)} percentage points over the session — technique may break down as fatigue sets in.` });
+    else if (m.symTrendPct > 5)
+      out.push({ type: "good", text: `Symmetry improved ${m.symTrendPct.toFixed(1)} pp over the session — technique settled and balanced out nicely.` });
+  }
 
   if (m.popupCount > 0)
     out.push({ type: "info", text: `${m.popupCount} popup sequence${m.popupCount > 1 ? "s" : ""} detected (3+ consecutive strokes above 24 spm), totalling ~${m.popupStrokeCount} strokes.` });
@@ -524,6 +530,20 @@ const DEFAULT_BOAT_CONFIG: BoatConfig = {
   oarSensors: [],
 };
 
+// True port-vs-starboard symmetry can only be computed when there is at least
+// one sensor on a PORT oar and one on a STARBOARD oar. For a sculling boat
+// with only a single oar sensor, or any sweep rower (one oar each), the data
+// model has no contralateral channel — the existing "symmetry" number in that
+// case is just boat-sensor-vs-oar-sensor magnitude similarity, which is
+// misleading. We hide the metric in that case rather than report nonsense.
+function canMeasureSymmetry(cfg: BoatConfig): boolean {
+  if (cfg.oarSensorMode !== "multiple") return false;
+  const sensors = cfg.oarSensors ?? [];
+  const hasPort = sensors.some(o => o.side === "port");
+  const hasStar = sensors.some(o => o.side === "starboard");
+  return hasPort && hasStar;
+}
+
 function boatConfigLabel(cfg: BoatConfig): string {
   const bc = BOAT_CLASSES.find(b => b.value === cfg.boatClass);
   const seatLabel = cfg.seatNumber === 1 ? "Stroke" :
@@ -589,6 +609,10 @@ interface SessionRecord {
     // Optional enriched fields — populated once full analysis has run.
     // Old saved sessions may not have these; UI must handle their absence.
     symmetryScore?: number;
+    /** False when the boat config didn't have a sensor on both a port and a
+     *  starboard oar — in that case the legacy `symmetryScore` field, if any,
+     *  is just a boat-vs-oar magnitude proxy and should not be displayed. */
+    symmetryMeasurable?: boolean;
     forceCV?: number;
     spmCV?: number;
     forceTrendPct?: number;        // negative = fatigue (force declined)
@@ -1091,7 +1115,8 @@ function synthesizeFullFromLegacy(
     strokeCountSource: "estimated" as const,
     avgStrokeRate: sm.avgRate ?? 0,
     avgSymmetry: sm.symmetryScore ?? 0,
-    symmetryScore: sm.symmetryScore ?? 0,
+    symmetryScore: sm.symmetryScore,
+    symmetryMeasurable: sm.symmetryMeasurable ?? (sm.symmetryScore !== undefined),
     spmCV: sm.spmCV ?? 0,
     forceCV: sm.forceCV ?? 0,
     forceTrendPct: sm.forceTrendPct ?? 0,
@@ -2654,7 +2679,9 @@ export default function Analyzer() {
 
     // Mean symmetry over ALL strokes (a headline number, not a CV) — drills
     // affect symmetry too but the rower wants the honest session average.
-    const avgSymmetry = meanOf(symVals);
+    // Only meaningful when both oars carry a sensor (see `canMeasureSymmetry`).
+    const symmetryMeasurable = canMeasureSymmetry(boatConfig);
+    const avgSymmetry = symmetryMeasurable ? meanOf(symVals) : 0;
     // Force-mean for piece-level deltas downstream needs to be a session-wide
     // mean, not the steady-only mean used for CV.
     const sessionForceMean = meanOf(strokes.map(s => s.peakForce));
@@ -2851,13 +2878,15 @@ export default function Analyzer() {
       // "across N strokes" phrase matches the math.
       spmCV, activeSpmCount: steadyStrokeCount, steadyPct,
       forceCV, forceTrendPct, avgSymmetry, symTrendPct,
+      symmetryMeasurable,
       popupCount, popupStrokeCount,
     });
 
     return {
       duration: totalDuration, points: data.length, sampleRate,
       strokeCount: strokeCountOverride, avgStrokeRate, strokeCountSource,
-      symmetryScore: correlation * 100,
+      symmetryScore: symmetryMeasurable ? correlation * 100 : undefined,
+      symmetryMeasurable,
       peakAcceleration: Math.max(...data.map(d => Math.max(d.s1mag, d.s2mag))),
       strokes, spmData, bucketSpm,
       restSegments, totalRestTime, totalActiveTime,
@@ -3017,6 +3046,7 @@ export default function Analyzer() {
       strokeCount:     s.strokeCount,
       avgRate:         s.avgStrokeRate,
       symmetryScore:   s.symmetryScore,
+      symmetryMeasurable: s.symmetryMeasurable,
       forceCV:         s.forceCV,
       spmCV:           s.spmCV,
       forceTrendPct:   s.forceTrendPct,
@@ -3176,7 +3206,9 @@ export default function Analyzer() {
             { label: "Avg Force", value: sm.avgPeakForce ? sm.avgPeakForce.toFixed(2) : "—" },
             { label: "Catch",     value: sm.avgCatchAngle !== undefined ? `${sm.avgCatchAngle.toFixed(1)}°` : "—" },
             { label: "Finish",    value: sm.avgFinishAngle !== undefined ? `${sm.avgFinishAngle.toFixed(1)}°` : "—" },
-            { label: "Symmetry",  value: sm.symmetryScore !== undefined ? `${sm.symmetryScore.toFixed(0)}%` : "—" },
+            ...(sm.symmetryMeasurable === false
+              ? []
+              : [{ label: "Symmetry",  value: sm.symmetryScore !== undefined ? `${sm.symmetryScore.toFixed(0)}%` : "—", help: "Port-vs-starboard balance. Requires a sensor on both a port and a starboard oar — hidden when only one oar is instrumented." }]),
             { label: "Force CV",  value: sm.forceCV !== undefined ? `${sm.forceCV.toFixed(1)}%` : "—", help: "Coefficient of Variation in peak drive force across strokes (std ÷ mean). Lower = more consistent power. <15% is excellent." },
             { label: "Rate CV",   value: sm.spmCV !== undefined ? `${sm.spmCV.toFixed(1)}%` : "—", help: "Coefficient of Variation in stroke rate (std ÷ mean). Lower = steadier rhythm. <8% is excellent." },
           ].map(k => (
@@ -3243,6 +3275,7 @@ export default function Analyzer() {
             </CardContent>
           </Card>
 
+          {sm.symmetryMeasurable !== false && (
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Symmetry Per Stroke</CardTitle>
@@ -3278,6 +3311,7 @@ export default function Analyzer() {
               </div>
             </CardContent>
           </Card>
+          )}
         </div>
 
         {/* Catch & finish angles */}
@@ -4455,8 +4489,8 @@ export default function Analyzer() {
                               <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.avgFinishAngle.toFixed(1)}°</p>
                             </div>
                           )}
-                          {s.summary.symmetryScore !== undefined && (
-                            <div>
+                          {s.summary.symmetryScore !== undefined && s.summary.symmetryMeasurable !== false && (
+                            <div title="Port-vs-starboard balance. Only computed when sensors are mounted on both a port and a starboard oar.">
                               <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Symmetry</p>
                               <p className="font-semibold text-foreground text-xs mt-0.5">{s.summary.symmetryScore.toFixed(0)}%</p>
                             </div>
@@ -5416,7 +5450,9 @@ export default function Analyzer() {
               color: "text-blue-500",
               sub: "from NK",
             }] : []),
-            { label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`,        color: "text-primary" },
+            ...(stats.symmetryMeasurable && stats.symmetryScore !== undefined
+              ? [{ label: "Symmetry", value: `${stats.symmetryScore.toFixed(1)}%`, color: "text-primary" }]
+              : []),
           ] as { label: string; value: string; color: string; sub?: string }[]).map(({ label, value, color, sub }) => (
             <Card key={label} className="col-span-2 md:col-span-1">
               <CardContent className="p-4">
@@ -5510,13 +5546,13 @@ export default function Analyzer() {
                 color: stats.forceCV < 15 ? "text-green-600 dark:text-green-400" : stats.forceCV < 28 ? "text-orange-500" : "text-red-500",
                 help: "Coefficient of Variation in peak drive force (std ÷ mean). Lower = more repeatable power.",
               },
-              {
+              ...(stats.symmetryMeasurable ? [{
                 label: "Avg Symmetry",
                 value: `${stats.avgSymmetry.toFixed(1)}%`,
                 sub: stats.avgSymmetry > 85 ? "Balanced" : stats.avgSymmetry > 70 ? "Slight imbalance" : "Imbalanced",
                 color: stats.avgSymmetry > 85 ? "text-green-600 dark:text-green-400" : stats.avgSymmetry > 70 ? "text-orange-500" : "text-red-500",
                 help: "Left/right balance of the stroke. 100% = perfectly even.",
-              },
+              }] : []),
               {
                 label: "Fatigue Trend",
                 value: `${stats.forceTrendPct > 0 ? "+" : ""}${stats.forceTrendPct.toFixed(1)}%`,
@@ -5860,7 +5896,9 @@ export default function Analyzer() {
                   <th className="text-center py-2 px-3 font-medium" title="Optional planned arc in degrees. Leave blank to fall back to CV around the piece mean.">Target arc</th>
                   <th className="text-center py-2 px-3 font-medium" title="Arc consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Arc cons.</th>
                   <th className="text-center py-2 px-3 font-medium">Force vs avg</th>
-                  <th className="text-center py-2 px-3 font-medium">Symmetry</th>
+                  {stats.symmetryMeasurable && (
+                    <th className="text-center py-2 px-3 font-medium" title="Port-vs-starboard balance per piece. Only shown when both oars carry a sensor.">Symmetry</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -5975,14 +6013,16 @@ export default function Analyzer() {
                         }`}>{ph.forceVsSession > 0 ? "+" : ""}{ph.forceVsSession.toFixed(1)}%</span>
                       ) : "—"}
                     </td>
-                    <td className="text-center py-2.5 px-3">
-                      {ph.avgSym > 0 ? (
-                        <span className={`text-xs font-medium ${
-                          ph.avgSym >= 85 ? "text-green-600 dark:text-green-400" :
-                          ph.avgSym >= 70 ? "text-orange-500" : "text-red-500"
-                        }`}>{ph.avgSym.toFixed(1)}%</span>
-                      ) : "—"}
-                    </td>
+                    {stats.symmetryMeasurable && (
+                      <td className="text-center py-2.5 px-3">
+                        {ph.avgSym > 0 ? (
+                          <span className={`text-xs font-medium ${
+                            ph.avgSym >= 85 ? "text-green-600 dark:text-green-400" :
+                            ph.avgSym >= 70 ? "text-orange-500" : "text-red-500"
+                          }`}>{ph.avgSym.toFixed(1)}%</span>
+                        ) : "—"}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -6026,9 +6066,10 @@ export default function Analyzer() {
                       <div>
                         <p className="text-xs text-muted-foreground mb-0.5">Avg Symmetry</p>
                         <p className={`text-sm font-medium ${
+                          !stats.symmetryMeasurable ? "text-muted-foreground" :
                           g.avgSym >= 85 ? "text-green-600 dark:text-green-400" :
                           g.avgSym >= 70 ? "text-orange-500" : "text-red-500"
-                        }`}>{g.avgSym > 0 ? `${g.avgSym.toFixed(1)}%` : "—"}</p>
+                        }`} title={!stats.symmetryMeasurable ? "Requires sensors on both a port and a starboard oar." : undefined}>{stats.symmetryMeasurable && g.avgSym > 0 ? `${g.avgSym.toFixed(1)}%` : "—"}</p>
                       </div>
                     </div>
                   </div>
@@ -6234,7 +6275,10 @@ export default function Analyzer() {
         </div>
 
         {/* ── Symmetry Over Time ── */}
-        {(() => {
+        {/* Only shown when sensors are mounted on both a port AND a starboard
+            oar — without contralateral data this would just be boat-vs-oar
+            magnitude similarity wearing a "symmetry" label. */}
+        {stats.symmetryMeasurable && (() => {
           // Parse MM:SS or SS string → seconds
           const parseMmSs = (s: string): number | null => {
             if (!s.trim()) return null;
@@ -6439,6 +6483,15 @@ export default function Analyzer() {
             </>
           );
         })()}
+
+        {/* Helpful note when the symmetry pieces are hidden */}
+        {!stats.symmetryMeasurable && (
+          <Card className="border-dashed">
+            <CardContent className="py-4 text-sm text-muted-foreground">
+              <span className="font-medium text-foreground">Port-vs-starboard symmetry is hidden</span> — it needs a sensor on a port oar <em>and</em> a sensor on a starboard oar. With only one oar instrumented (or sweep), there is no contralateral signal to compare, so any "symmetry" number would just be boat-vs-oar magnitude similarity. Configure multiple oar sensors in the boat config to unlock these cards.
+            </CardContent>
+          </Card>
+        )}
 
         {/* ── Catch & Finish Angles Over Time ── */}
         {stats.strokes.some(s => s.arcDeg > 0) && (
@@ -6655,7 +6708,9 @@ export default function Analyzer() {
                         <TableHead>Duration</TableHead>
                         <TableHead>Inst. SPM</TableHead>
                         <TableHead>Peak Force</TableHead>
-                        <TableHead className="text-right">Symmetry</TableHead>
+                        {stats.symmetryMeasurable && (
+                          <TableHead className="text-right">Symmetry</TableHead>
+                        )}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -6675,15 +6730,17 @@ export default function Analyzer() {
                             ) : "—"}
                           </TableCell>
                           <TableCell>{s.peakForce.toFixed(3)}</TableCell>
-                          <TableCell className="text-right">
-                            <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                              s.symmetry >= 0.9 ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400" :
-                              s.symmetry >= 0.7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400" :
-                                                  "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400"
-                            }`}>
-                              {(s.symmetry * 100).toFixed(1)}%
-                            </span>
-                          </TableCell>
+                          {stats.symmetryMeasurable && (
+                            <TableCell className="text-right">
+                              <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                s.symmetry >= 0.9 ? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400" :
+                                s.symmetry >= 0.7 ? "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400" :
+                                                    "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400"
+                              }`}>
+                                {(s.symmetry * 100).toFixed(1)}%
+                              </span>
+                            </TableCell>
+                          )}
                         </TableRow>
                       ))}
                       {stats.strokes.length === 0 && (
@@ -6704,7 +6761,7 @@ export default function Analyzer() {
             <Card className="h-full">
               <CardHeader>
                 <CardTitle className="text-base">Sensor Correlation</CardTitle>
-                <CardDescription>{label1} vs {label2} magnitude — {stats.symmetryScore.toFixed(1)}%</CardDescription>
+                <CardDescription>{label1} vs {label2} magnitude{stats.symmetryScore !== undefined ? ` — ${stats.symmetryScore.toFixed(1)}%` : ""}</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="h-[300px] w-full">
