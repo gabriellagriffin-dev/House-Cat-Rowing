@@ -143,14 +143,21 @@ gearing     = outboard_m / inboard_m`}</Block>,
         ),
       },
       {
-        name: "Arc consistency (CV)",
-        units: "% (coefficient of variation)",
-        what: "How stable the arc is stroke-to-stroke. Lower = more repeatable.",
-        inputs: "Arc series across all strokes with arc &gt; 0.",
-        formula: <Block>{`mean = (Σ arcᵢ) / n
-sd   = √(Σ (arcᵢ - mean)² / n)
-CV%  = (sd / mean) × 100`}</Block>,
-        notes: <>&lt; 8% very consistent · 8 – 15% moderate · &gt; 15% variable.</>,
+        name: "Arc consistency (rate-normalised CV)",
+        units: "% (coefficient of variation of residuals)",
+        what: "How stable the arc is stroke-to-stroke AT THE RATE IT'S BEING ROWED. Raw arc CV punishes rowers for legitimately shortening at higher rates (an 80° arc is normal at 32 spm but a horrendously short stroke at 18 spm), so we fit a linear model arc = a + b·spm across the steady strokes and report the CV of the RESIDUALS — the leftover stroke-to-stroke variability after removing the rate-dependent trend.",
+        inputs: "Steady-state strokes only, paired (arcDeg, instantSpm). Falls back to plain CV when fewer than 5 strokes or the SPM standard deviation is &lt; 0.5 (no rate spread to estimate a slope from).",
+        formula: <Block>{`# 1. Fit linear trend across steady strokes.
+slope, intercept = linearRegression( spmᵢ → arcᵢ )
+
+# 2. Per-stroke residual: how much shorter/longer than expected at this rate.
+predictedᵢ = intercept + slope × spmᵢ
+residualᵢ  = arcᵢ − predictedᵢ
+
+# 3. CV of residuals, scaled by mean arc.
+residSD = √( Σ residualᵢ² / n )
+CV%     = residSD / mean(arc) × 100`}</Block>,
+        notes: <>&lt; 8% very consistent · 8 – 15% moderate · &gt; 15% variable. Per-piece arc CV uses the same rate-normalised formula but fits its own slope inside each piece, so a rate-step piece is judged on its arc discipline at each rate it actually rowed.</>,
       },
     ],
   },

@@ -303,6 +303,44 @@ function linReg(points: [number, number][]): { slope: number; intercept: number 
   return { slope, intercept: ym - slope * xm };
 }
 
+/**
+ * Rate-normalised coefficient of variation for arc length.
+ *
+ * Per the user's coaching brief, raw arc CV punishes rowers for legitimately
+ * shortening at higher rates — at 32 spm an 80° arc is normal, at 18 spm it
+ * would be a horrendously short stroke. So instead of measuring deviation
+ * around the SESSION-MEAN arc, we fit a linear model `arc = a + b·spm` across
+ * the supplied strokes (typically steady ones) and report the CV of the
+ * RESIDUALS — i.e., "how consistent was the arc at the rate it was actually
+ * being rowed at?". Falls back to plain CV when there are too few strokes
+ * or no rate spread to estimate a slope.
+ *
+ * Returns a percentage rounded to 1 decimal place.
+ */
+function rateNormalisedArcCV(arcs: number[], spms: number[]): number {
+  if (arcs.length === 0 || arcs.length !== spms.length) return 0;
+  const arcMean = arcs.reduce((a, v) => a + v, 0) / arcs.length;
+  if (arcMean <= 0) return 0;
+  // Need ≥5 points AND meaningful rate variance (>~0.5 spm SD) to trust the
+  // regression slope. Otherwise the residual CV ≡ raw CV (no trend to remove).
+  const spmMean = spms.reduce((a, v) => a + v, 0) / spms.length;
+  const spmStd  = stdOf(spms, spmMean);
+  if (arcs.length < 5 || spmStd < 0.5) {
+    const sd = stdOf(arcs, arcMean);
+    return Math.round((sd / arcMean) * 1000) / 10;
+  }
+  const points: [number, number][] = spms.map((x, i) => [x, arcs[i]]);
+  const { slope, intercept } = linReg(points);
+  let ss = 0;
+  for (let i = 0; i < arcs.length; i++) {
+    const predicted = intercept + slope * spms[i];
+    const r = arcs[i] - predicted;
+    ss += r * r;
+  }
+  const residSD = Math.sqrt(ss / arcs.length);
+  return Math.round((residSD / arcMean) * 1000) / 10;
+}
+
 /** Parse "T06:41:17.595" or "06:41:17.595" or "2024-01-01T06:41:17.595" → seconds */
 function parseTimeString(raw: string): number | null {
   const s = String(raw).trim();
@@ -2918,11 +2956,14 @@ export default function Analyzer() {
     const arcCVPct = (() => {
       // Steady strokes only — drills (catch placement, square blades,
       // pause-at-arms-away) deliberately change arc length; lumping them
-      // into "consistency" makes a clean session look noisy.
-      const arcs = validAngleStrokes.filter(isSteady).map(s => s.arcDeg);
-      if (arcs.length === 0) return 0;
-      const m = meanOf(arcs); const s = stdOf(arcs, m);
-      return m > 0 ? Math.round((s / m) * 1000) / 10 : 0;
+      // into "consistency" makes a clean session look noisy. We also
+      // RATE-NORMALISE: arc legitimately shrinks at higher rates, so a
+      // session that ramps from 18 → 32 spm shouldn't be flagged as
+      // inconsistent for following the rate. See rateNormalisedArcCV.
+      const steady = validAngleStrokes.filter(isSteady);
+      const arcs = steady.map(s => s.arcDeg);
+      const spms = steady.map(s => s.instantSpm);
+      return rateNormalisedArcCV(arcs, spms);
     })();
 
     // ── Oar-height / feather averages across strokes that have valid indices ─
@@ -3131,9 +3172,18 @@ export default function Analyzer() {
         // RMS-deviation-from-target instead — both numbers are derived here so
         // either can be displayed without re-walking the strokes.
         const spmStdP = phSpm.length  > 1 ? stdOf(phSpm,  avgRate) : 0;
-        const arcStdP = phArcs.length > 1 ? stdOf(phArcs, avgArc)  : 0;
         const spmCV   = avgRate > 0 ? Math.round((spmStdP / avgRate) * 1000) / 10 : 0;
-        const arcCV   = avgArc  > 0 ? Math.round((arcStdP / avgArc)  * 1000) / 10 : 0;
+        // Arc CV is RATE-NORMALISED within the piece — arcs that legitimately
+        // shrink as the rate climbs don't get scored as inconsistent. Aligned
+        // (arc, spm) pairs are built from the same stroke slice so a missing
+        // first-stroke instantSpm doesn't desync the regression.
+        const arcRatePairs = ph.slice(1)
+          .map(s => ({ arc: s.arcDeg, spm: s.instantSpm }))
+          .filter(p => p.arc > 0 && p.spm > 0 && p.spm < 60);
+        const arcCV = rateNormalisedArcCV(
+          arcRatePairs.map(p => p.arc),
+          arcRatePairs.map(p => p.spm),
+        );
         const forceVsSession = sessionForceMean > 0 ? ((avgForce - sessionForceMean) / sessionForceMean) * 100 : 0;
         const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
         const durationMin = (win.end - win.start) / 60;
@@ -6349,7 +6399,7 @@ export default function Analyzer() {
                   <th className="text-center py-2 px-3 font-medium" title="Optional planned rate. Leave blank to fall back to CV around the piece mean.">Target spm</th>
                   <th className="text-center py-2 px-3 font-medium" title="Rate consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Rate cons.</th>
                   <th className="text-center py-2 px-3 font-medium">Avg Arc</th>
-                  <th className="text-center py-2 px-3 font-medium" title="Optional planned arc in degrees. Leave blank to fall back to CV around the piece mean.">Target arc</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Optional planned arc in degrees. Leave blank to fall back to rate-normalised residual CV inside the piece.">Target arc</th>
                   <th className="text-center py-2 px-3 font-medium" title="Arc consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Arc cons.</th>
                   <th className="text-center py-2 px-3 font-medium">Force vs avg</th>
                   {stats.symmetryMeasurable && (
@@ -6417,7 +6467,7 @@ export default function Analyzer() {
                         return <span className={`text-xs font-medium ${color}`} title="CV around the piece mean. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
                       })()}
                     </td>
-                    {/* Avg Arc */}
+                    {/* Avg Arc — arc tooltip uses rate-normalised wording */}
                     <td className="text-center py-2.5 px-3 font-medium">{(ph.avgArc ?? 0) > 0 ? `${ph.avgArc}°` : "—"}</td>
                     {/* Target arc */}
                     <td className="text-center py-2.5 px-3">
@@ -6456,7 +6506,7 @@ export default function Analyzer() {
                         const cv = ph.arcCV;
                         if (cv === undefined || cv === null || !Number.isFinite(cv)) return <span className="text-muted-foreground" title="Per-piece arc CV wasn't stored with this past workout. Re-upload the original file to see it.">—</span>;
                         const color = cv < 8 ? "text-green-600 dark:text-green-400" : cv < 15 ? "text-orange-500" : "text-red-500";
-                        return <span className={`text-xs font-medium ${color}`} title="CV around the piece mean. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
+                        return <span className={`text-xs font-medium ${color}`} title="Rate-normalised residual CV — variability left in the arc after removing the slope of arc-vs-rate inside this piece. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
                       })()}
                     </td>
                     <td className="text-center py-2.5 px-3 font-mono text-xs">{ph.avgForce > 0 ? ph.avgForce.toFixed(3) : "—"}</td>
