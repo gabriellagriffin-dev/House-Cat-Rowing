@@ -1173,8 +1173,8 @@ export default function Analyzer() {
   });
   const [workoutDescription, setWorkoutDescription] = useState<string>("");
   const [uploadVisibility, setUploadVisibility] = useState<"private" | "team">("private");
-  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "coach" | "live" | "admin" | "profile">("upload");
-  const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows">("members");
+  const [activeTab, setActiveTab]             = useState<"upload" | "trends" | "past" | "team" | "live" | "admin" | "profile">("upload");
+  const [teamSubTab, setTeamSubTab]           = useState<"members" | "rows" | "coach">("members");
   // Symmetry time-window filter (MM:SS strings, empty = full session)
   const [symWindowStart, setSymWindowStart]   = useState("");
   const [symWindowEnd, setSymWindowEnd]       = useState("");
@@ -4785,9 +4785,6 @@ export default function Analyzer() {
       { id: "trends"   as const, label: "Trends & Diagnostics" },
       { id: "past"     as const, label: "Past Workouts",       count: isSignedIn ? pastSessions.length : undefined },
       { id: "team"     as const, label: "Teams" },
-      ...(isSignedIn && accountUser && allTeams.some(t => t.myRole === "coach" || t.team.createdBy === accountUser.clerkUserId)
-        ? [{ id: "coach" as const, label: "Coach" }]
-        : []),
       ...(isSignedIn ? [{ id: "profile" as const, label: "Profile" }] : []),
       ...(accountUser?.isCreator ? [{ id: "admin" as const, label: "Admin" }] : []),
     ];
@@ -4862,14 +4859,6 @@ export default function Analyzer() {
               }}
             />
           )}
-          {activeTab === "coach"    && isSignedIn && accountUser && (
-            <CoachPanel
-              myUserId={accountUser.clerkUserId}
-              allTeams={allTeams}
-              teamSessions={teamSessions}
-              formatDuration={formatDuration}
-            />
-          )}
           {activeTab === "trends"   && TrendsTab}
           {activeTab === "past"     && PastWorkoutsTab}
           {activeTab === "team" && (
@@ -4880,11 +4869,14 @@ export default function Analyzer() {
                   <p className="text-sm text-muted-foreground">Create or join a team, share sessions with your coach, and compare crew timing.</p>
                 </div>
               : <div className="space-y-4">
-                  {/* Sub-tab toggle: Members vs Team Rows */}
+                  {/* Sub-tab toggle: Members / Team Rows / Coach (coach-only) */}
                   <div className="inline-flex rounded-lg border bg-muted/40 p-0.5">
                     {([
                       { id: "members" as const, label: "Members" },
                       { id: "rows"    as const, label: "Team Rows" },
+                      ...(accountUser && allTeams.some(t => t.myRole === "coach" || t.team.createdBy === accountUser.clerkUserId)
+                        ? [{ id: "coach" as const, label: "Coach" }]
+                        : []),
                     ]).map(t => (
                       <button
                         key={t.id}
@@ -4940,6 +4932,15 @@ export default function Analyzer() {
                       : <div className="flex flex-col items-center justify-center py-12 gap-2 text-center text-sm text-muted-foreground">
                           Loading your account…
                         </div>
+                  )}
+
+                  {teamSubTab === "coach" && accountUser && (
+                    <CoachPanel
+                      myUserId={accountUser.clerkUserId}
+                      allTeams={allTeams}
+                      teamSessions={teamSessions}
+                      formatDuration={formatDuration}
+                    />
                   )}
                 </div>
           )}
