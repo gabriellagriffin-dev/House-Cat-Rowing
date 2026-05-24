@@ -249,12 +249,33 @@ trend = (intercept + slope × tEnd) − (intercept + slope × tStart)`}</Block>,
       {
         name: "SPM CV (rate consistency)",
         units: "% CV",
-        what: "Stroke-rate variability across the steady set.",
+        what: "Stroke-rate variability across the steady set — answers \"was my rhythm steady?\" without needing to know what rate I was trying to hold.",
         inputs: "instantSpm of every steady-state stroke (filtered to 0 &lt; SPM &lt; 60 to drop edge artifacts).",
         formula: <Block>{`mean = (Σ spmᵢ) / n
 sd   = √(Σ (spmᵢ - mean)² / n)
 spmCV = (sd / mean) × 100`}</Block>,
         notes: <>&lt; 8% excellent · 8 – 15% moderate · &gt; 15% high variability.</>,
+      },
+      {
+        name: "Per-piece rate / arc consistency (with optional target)",
+        units: "% CV  OR  ± spm/° (% off target)",
+        what: "Each piece in the Session Breakdown gets its own rate and arc consistency — restricted to the strokes inside that piece, so a steady piece doesn't get penalised for a different piece's tempo change. When you enter the rate or arc you were TRYING to hold (Target column), the metric switches from CV around the piece mean to root-mean-square deviation from your target, which answers \"did I hit the plan?\" instead of just \"was I steady?\". A rower who held a perfect 22 spm when planning a 24 spm piece gets a great CV but a bad vs-target number — which is the honest call.",
+        inputs: "instantSpm and arcDeg arrays restricted to the piece window. Optional per-piece targets entered in the table.",
+        formula: <Block>{`# No target → coefficient of variation
+mean = (Σ xᵢ) / n
+sd   = √(Σ (xᵢ - mean)² / n)
+CV%  = (sd / mean) × 100
+
+# Target set → root-mean-square deviation from target
+rmse    = √( Σ (xᵢ - target)² / n )
+pctOff  = (rmse / target) × 100
+
+# Reported as "±rmse (pctOff%)"`}</Block>,
+        notes: (
+          <>
+            Thresholds for vs-target rate: <Code>&lt; 4%</Code> on plan · <Code>4 – 10%</Code> drifting · <Code>&gt; 10%</Code> off the plan. For arc: <Code>&lt; 5% · 5 – 12% · &gt; 12%</Code>. Targets are stored per-workout in the browser; they do not currently persist with the saved session.
+          </>
+        ),
       },
       {
         name: "Force CV (power consistency)",

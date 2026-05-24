@@ -1186,6 +1186,12 @@ export default function Analyzer() {
   // Global analysis window — when set, ALL stats & charts are restricted to this slice.
   const [analysisStart, setAnalysisStart]     = useState("");
   const [analysisEnd, setAnalysisEnd]         = useState("");
+  // Per-piece targets the athlete entered for THIS workout. Keyed by piece number
+  // (1-based, matching `phases[].pieceNumber`). When a target is provided, the
+  // piece's rate/arc consistency is reported as RMS deviation from that target
+  // (an absolute "did you hit what you planned?" metric) instead of CV around
+  // the piece mean (a relative "was the rhythm steady?" metric).
+  const [pieceTargets, setPieceTargets] = useState<Record<number, { targetRate?: number; targetArc?: number }>>({});
   const { toast }                             = useToast();
   const { theme, setTheme }                   = useTheme();
   const [, setLocation]                       = useLocation();
@@ -2724,11 +2730,21 @@ export default function Analyzer() {
       .map((win) => {
         const ph = strokes.filter(s => s.time >= win.start && s.time < win.end);
         const phSpm   = ph.slice(1).map(s => s.instantSpm).filter(v => v > 0 && v < 60);
+        const phArcs  = ph.map(s => s.arcDeg).filter(v => v > 0);
         const phForce = ph.map(s => s.peakForce);
         const phSym   = ph.map(s => s.symmetry * 100);
         const avgRate  = phSpm.length  > 0 ? meanOf(phSpm)   : 0;
+        const avgArc   = phArcs.length  > 0 ? meanOf(phArcs)  : 0;
         const avgForce = phForce.length > 0 ? meanOf(phForce) : 0;
         const avgSym   = phSym.length  > 0 ? meanOf(phSym)   : 0;
+        // Per-piece consistency around the piece mean (CV%). When the athlete
+        // sets a target (consumed downstream in the UI), the table switches to
+        // RMS-deviation-from-target instead — both numbers are derived here so
+        // either can be displayed without re-walking the strokes.
+        const spmStdP = phSpm.length  > 1 ? stdOf(phSpm,  avgRate) : 0;
+        const arcStdP = phArcs.length > 1 ? stdOf(phArcs, avgArc)  : 0;
+        const spmCV   = avgRate > 0 ? Math.round((spmStdP / avgRate) * 1000) / 10 : 0;
+        const arcCV   = avgArc  > 0 ? Math.round((arcStdP / avgArc)  * 1000) / 10 : 0;
         const forceVsSession = sessionForceMean > 0 ? ((avgForce - sessionForceMean) / sessionForceMean) * 100 : 0;
         const rateDelta = spmMean > 0 ? avgRate - spmMean : 0;
         const durationMin = (win.end - win.start) / 60;
@@ -2740,6 +2756,12 @@ export default function Analyzer() {
           startTime: win.start, endTime: win.end,
           strokeCount: ph.length,
           avgRate:  Math.round(avgRate * 10) / 10,
+          avgArc:   Math.round(avgArc * 10) / 10,
+          spmCV, arcCV,
+          // Per-piece arrays — kept so the UI can recompute RMSE-around-target
+          // when the athlete enters a planned rate / arc for the piece.
+          spmSamples: phSpm,
+          arcSamples: phArcs,
           avgForce: Math.round(avgForce * 1000) / 1000,
           avgSym:   Math.round(avgSym * 10) / 10,
           forceVsSession: Math.round(forceVsSession * 10) / 10,
@@ -2760,7 +2782,9 @@ export default function Analyzer() {
           durationMin: Math.round(durationMin * 10) / 10,
           startTime: seg.start, endTime: seg.end,
           strokeCount: 0,
-          avgRate: 0, avgForce: 0, avgSym: 0, forceVsSession: 0, rateDelta: 0,
+          avgRate: 0, avgArc: 0, spmCV: 0, arcCV: 0,
+          spmSamples: [] as number[], arcSamples: [] as number[],
+          avgForce: 0, avgSym: 0, forceVsSession: 0, rateDelta: 0,
         };
       });
 
@@ -2970,6 +2994,13 @@ export default function Analyzer() {
     }
   }, [isSignedIn, toast]);
   saveSessionRef.current = saveSessionToAccount;
+
+  // Per-piece targets are scoped to ONE workout — clear them whenever the
+  // active workout changes so a target like "24 spm for Piece 1" doesn't
+  // silently carry over to a different file the user just opened.
+  useEffect(() => {
+    setPieceTargets({});
+  }, [activeSessionId]);
 
   // Once the active session has full analysis stats AND is already saved, push
   // an enriched summary (including insights) back to the server and patch our
@@ -5808,10 +5839,13 @@ export default function Analyzer() {
             <CardDescription>
               {stats.phases.filter(p => p.segType === "rowing").length} rowing piece{stats.phases.filter(p => p.segType === "rowing").length !== 1 ? "s" : ""}
               {stats.phases.filter(p => p.segType === "drill").length > 0 ? ` + ${stats.phases.filter(p => p.segType === "drill").length} drill segment${stats.phases.filter(p => p.segType === "drill").length !== 1 ? "s" : ""}` : ""} detected.
-              Force and rate columns show deviation from your session average.
+              Force is the deviation from your session average. Rate &amp; arc consistency are per-piece — enter a target below to switch from "how steady was it" (CV) to "how close to the plan" (RMS deviation).
             </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">
+            <p className="text-xs text-muted-foreground mb-3">
+              Tip: enter the rate / arc you were trying to hit in the <span className="font-medium text-foreground">Target</span> cells — the consistency columns then switch from "how steady was your rhythm" (CV around the piece mean) to "how close did you get to the plan" (RMS deviation from your target).
+            </p>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b text-xs text-muted-foreground uppercase tracking-wide">
@@ -5820,7 +5854,11 @@ export default function Analyzer() {
                   <th className="text-center py-2 px-3 font-medium">Duration</th>
                   <th className="text-center py-2 px-3 font-medium">Strokes</th>
                   <th className="text-center py-2 px-3 font-medium">Avg Rate</th>
-                  <th className="text-center py-2 px-3 font-medium">vs avg</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Optional planned rate. Leave blank to fall back to CV around the piece mean.">Target spm</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Rate consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Rate cons.</th>
+                  <th className="text-center py-2 px-3 font-medium">Avg Arc</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Optional planned arc in degrees. Leave blank to fall back to CV around the piece mean.">Target arc</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Arc consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Arc cons.</th>
                   <th className="text-center py-2 px-3 font-medium">Force vs avg</th>
                   <th className="text-center py-2 px-3 font-medium">Symmetry</th>
                 </tr>
@@ -5845,13 +5883,87 @@ export default function Analyzer() {
                     <td className="py-2.5 px-3 text-center font-medium">{ph.durationMin} min</td>
                     <td className="text-center py-2.5 px-3">{ph.strokeCount > 0 ? ph.strokeCount : "—"}</td>
                     <td className="text-center py-2.5 px-3 font-medium">{ph.avgRate > 0 ? `${ph.avgRate} spm` : "—"}</td>
+                    {/* Target spm — inline editable per piece */}
                     <td className="text-center py-2.5 px-3">
-                      {ph.avgRate > 0 ? (
-                        <span className={`text-xs font-medium ${
-                          Math.abs(ph.rateDelta) < 0.5 ? "text-muted-foreground" :
-                          ph.rateDelta > 0 ? "text-orange-500" : "text-blue-500"
-                        }`}>{ph.rateDelta > 0 ? "+" : ""}{ph.rateDelta.toFixed(1)}</span>
+                      {ph.segType === "rowing" && ph.pieceNumber > 0 ? (
+                        <input
+                          type="number" min={10} max={50} step={0.5}
+                          value={pieceTargets[ph.pieceNumber]?.targetRate ?? ""}
+                          onChange={(e) => {
+                            const v = e.target.value === "" ? undefined : Number(e.target.value);
+                            setPieceTargets(prev => ({
+                              ...prev,
+                              [ph.pieceNumber]: { ...prev[ph.pieceNumber], targetRate: Number.isFinite(v as number) ? v : undefined },
+                            }));
+                          }}
+                          placeholder="—"
+                          className="w-16 px-2 py-0.5 text-xs text-center rounded border border-input bg-background hover:border-primary/50 focus:border-primary focus:outline-none"
+                        />
                       ) : "—"}
+                    </td>
+                    {/* Rate consistency — RMS-vs-target when target set, else CV-around-mean. Both fields may be missing on legacy saved snapshots, hence the explicit nullish guards. */}
+                    <td className="text-center py-2.5 px-3">
+                      {(() => {
+                        if (ph.segType !== "rowing" || ph.avgRate <= 0) return <span className="text-muted-foreground">—</span>;
+                        const tgt = pieceTargets[ph.pieceNumber]?.targetRate;
+                        const samples = ph.spmSamples ?? [];
+                        if (tgt && tgt > 0 && samples.length > 0) {
+                          const rmse = Math.sqrt(samples.reduce((a, v) => a + (v - tgt) ** 2, 0) / samples.length);
+                          const pctOff = (rmse / tgt) * 100;
+                          const color = pctOff < 4 ? "text-green-600 dark:text-green-400" : pctOff < 10 ? "text-orange-500" : "text-red-500";
+                          return (
+                            <span className={`text-xs font-medium ${color}`} title={`Avg ${ph.avgRate} vs target ${tgt} spm. RMS deviation: ±${rmse.toFixed(2)} spm (${pctOff.toFixed(1)}%).`}>
+                              ±{rmse.toFixed(1)} <span className="text-muted-foreground">({pctOff.toFixed(1)}%)</span>
+                            </span>
+                          );
+                        }
+                        const cv = ph.spmCV;
+                        if (cv === undefined || cv === null || !Number.isFinite(cv)) return <span className="text-muted-foreground" title="Per-piece CV wasn't stored with this past workout. Re-upload the original file to see it.">—</span>;
+                        const color = cv < 8 ? "text-green-600 dark:text-green-400" : cv < 15 ? "text-orange-500" : "text-red-500";
+                        return <span className={`text-xs font-medium ${color}`} title="CV around the piece mean. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
+                      })()}
+                    </td>
+                    {/* Avg Arc */}
+                    <td className="text-center py-2.5 px-3 font-medium">{(ph.avgArc ?? 0) > 0 ? `${ph.avgArc}°` : "—"}</td>
+                    {/* Target arc */}
+                    <td className="text-center py-2.5 px-3">
+                      {ph.segType === "rowing" && ph.pieceNumber > 0 && (ph.avgArc ?? 0) > 0 ? (
+                        <input
+                          type="number" min={30} max={140} step={1}
+                          value={pieceTargets[ph.pieceNumber]?.targetArc ?? ""}
+                          onChange={(e) => {
+                            const v = e.target.value === "" ? undefined : Number(e.target.value);
+                            setPieceTargets(prev => ({
+                              ...prev,
+                              [ph.pieceNumber]: { ...prev[ph.pieceNumber], targetArc: Number.isFinite(v as number) ? v : undefined },
+                            }));
+                          }}
+                          placeholder="—"
+                          className="w-16 px-2 py-0.5 text-xs text-center rounded border border-input bg-background hover:border-primary/50 focus:border-primary focus:outline-none"
+                        />
+                      ) : "—"}
+                    </td>
+                    {/* Arc consistency */}
+                    <td className="text-center py-2.5 px-3">
+                      {(() => {
+                        if (ph.segType !== "rowing" || (ph.avgArc ?? 0) <= 0) return <span className="text-muted-foreground">—</span>;
+                        const tgt = pieceTargets[ph.pieceNumber]?.targetArc;
+                        const samples = ph.arcSamples ?? [];
+                        if (tgt && tgt > 0 && samples.length > 0) {
+                          const rmse = Math.sqrt(samples.reduce((a, v) => a + (v - tgt) ** 2, 0) / samples.length);
+                          const pctOff = (rmse / tgt) * 100;
+                          const color = pctOff < 5 ? "text-green-600 dark:text-green-400" : pctOff < 12 ? "text-orange-500" : "text-red-500";
+                          return (
+                            <span className={`text-xs font-medium ${color}`} title={`Avg ${ph.avgArc}° vs target ${tgt}°. RMS deviation: ±${rmse.toFixed(2)}° (${pctOff.toFixed(1)}%).`}>
+                              ±{rmse.toFixed(1)}° <span className="text-muted-foreground">({pctOff.toFixed(1)}%)</span>
+                            </span>
+                          );
+                        }
+                        const cv = ph.arcCV;
+                        if (cv === undefined || cv === null || !Number.isFinite(cv)) return <span className="text-muted-foreground" title="Per-piece arc CV wasn't stored with this past workout. Re-upload the original file to see it.">—</span>;
+                        const color = cv < 8 ? "text-green-600 dark:text-green-400" : cv < 15 ? "text-orange-500" : "text-red-500";
+                        return <span className={`text-xs font-medium ${color}`} title="CV around the piece mean. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
+                      })()}
                     </td>
                     <td className="text-center py-2.5 px-3 font-mono text-xs">{ph.avgForce > 0 ? ph.avgForce.toFixed(3) : "—"}</td>
                     <td className="text-center py-2.5 px-3">
