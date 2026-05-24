@@ -286,9 +286,12 @@ export default function About() {
           </div>
         </div>
 
-        <div className="mt-12 text-center">
+        <div className="mt-12 text-center flex flex-wrap gap-3 justify-center">
           <Button size="lg" onClick={() => setLocation("/app")}>
             Open the app <ArrowRight className="h-4 w-4 ml-1" />
+          </Button>
+          <Button size="lg" variant="outline" onClick={() => setLocation("/methodology")}>
+            See the math (Methodology)
           </Button>
         </div>
       </main>
