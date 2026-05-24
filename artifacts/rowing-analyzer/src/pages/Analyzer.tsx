@@ -76,10 +76,35 @@ interface Stroke {
   catchHeightDeg: number;   // handle pitch at catch (higher = bigger sky-drop)
   finishHeightDeg: number;  // handle pitch at finish
   tapDownDeg: number;       // additional pitch drop in ~0.35 s after finish
+  // Time (s) from finish to the blade being both extracted and rotated to a
+  // feathered state (pitch crossing 45° upward). Captures how long the
+  // extract + rotate-90° motion actually takes. -1 = unmeasured (no oar
+  // signal, no feather, or the crossing fell before the finish).
+  tapDownTimeS: number;
   featherDeg: number;       // 0 = blade held square through recovery, 90 = full feather
   // Drive = catch → finish; recovery = finish → next catch. 0 when indices invalid.
   driveSec: number;
   recoverySec: number;
+  // Drive as % of full stroke cycle (drive + recovery). Paper reference
+  // (Labbé et al. 2019) cites ~40% drive / 60% recovery for elite rowing.
+  // 0 when drive/recovery indices invalid.
+  drivePct: number;
+  // Force-profile flatness during the drive: mean(force samples)/peak(force).
+  // 1.0 = perfectly rectangular (paper's "constant force" ideal). ~0.5 = a
+  // triangular spike; in practice good rowing strokes land 0.65–0.80.
+  // -1 = unmeasured (need valid catch/finish indices and ≥ 3 drive samples).
+  driveForceFlatness: number;
+  // Feather/square sequencing (oar-sensor only — uses lpV pitch signal).
+  // featherLagS = time from FINISH to "feather complete" (feather angle first
+  // crosses 45° after the finish). Positive = feathered AFTER extract (good);
+  // negative = feathering while still in the water (washing out).
+  // squareLeadS = time from "square complete" (feather drops back below 45°)
+  // to the NEXT CATCH. Positive = squared in time for entry (good); negative
+  // = late square / blade entering feathered.
+  // -999 sentinel = unmeasured (no oar signal, or stroke wasn't a feather
+  // stroke i.e. featherDeg < 30°, or no usable threshold crossing).
+  featherLagS: number;
+  squareLeadS: number;
   // Boat-as-ground metrics: how well the rower's motion couples to the boat's
   // surge. Boat sensor is the inertial reference; high sync + low check + low
   // recovery CV = the rower is "in" the boat instead of fighting its motion.
@@ -109,6 +134,12 @@ function generateInsights(m: {
   symmetryMeasurable: boolean;
   popupCount: number;
   popupStrokeCount: number;
+  avgDrivePct: number;
+  avgForceFlatness: number;
+  flatnessStrokeCount: number;
+  avgFeatherLagS: number;
+  avgSquareLeadS: number;
+  sequencingValid: boolean;
 }): Insight[] {
   const out: Insight[] = [];
   if (m.spmCV < 8)
@@ -156,6 +187,52 @@ function generateInsights(m: {
 
   if (m.popupCount > 0)
     out.push({ type: "info", text: `${m.popupCount} popup sequence${m.popupCount > 1 ? "s" : ""} detected (3+ consecutive strokes above 24 spm), totalling ~${m.popupStrokeCount} strokes.` });
+
+  // Drive duty cycle — reference 40 % (Labbé et al. 2019). Tolerance ±5 pp.
+  if (m.avgDrivePct > 0) {
+    const dp = m.avgDrivePct;
+    if (dp >= 35 && dp <= 45)
+      out.push({ type: "good", text: `Drive/recovery split ${dp.toFixed(0)}% / ${(100 - dp).toFixed(0)}% — matches the ~40/60 elite-rowing reference.` });
+    else if (dp < 35)
+      out.push({ type: "warning", text: `Drive is only ${dp.toFixed(0)}% of the stroke (reference ~40%) — drive may be rushed or recovery is dragging. Aim to load the legs longer through the water.` });
+    else if (dp <= 55)
+      out.push({ type: "info", text: `Drive is ${dp.toFixed(0)}% of the stroke (reference ~40%) — recovery is on the short side; let the boat run between strokes.` });
+    else
+      out.push({ type: "warning", text: `Drive is ${dp.toFixed(0)}% of the stroke — recovery is much too short. Rushing the slide is a classic power-leak; let the boat glide longer.` });
+  }
+
+  // Force profile flatness — reference 1.0 (perfectly rectangular). Real-world
+  // good strokes land 0.65–0.80; below 0.55 means a peaky/triangular profile.
+  if (m.flatnessStrokeCount >= 3 && m.avgForceFlatness > 0) {
+    const f = m.avgForceFlatness;
+    if (f >= 0.7)
+      out.push({ type: "good", text: `Force profile is well-distributed (mean/peak ${(f * 100).toFixed(0)}%) — power is held through the drive rather than spiked.` });
+    else if (f >= 0.55)
+      out.push({ type: "info", text: `Force profile is moderately peaky (mean/peak ${(f * 100).toFixed(0)}%) — try to hold the power longer instead of front-loading the catch.` });
+    else
+      out.push({ type: "warning", text: `Force profile is very peaky (mean/peak ${(f * 100).toFixed(0)}%) — most of the drive force is concentrated in a single spike. Aim for a more constant profile.` });
+  }
+
+  // Feather/square sequencing — only meaningful when the rower is feathering.
+  if (m.sequencingValid) {
+    const fl = m.avgFeatherLagS;
+    const sl = m.avgSquareLeadS;
+    if (fl < 0)
+      out.push({ type: "warning", text: `Average feather lag ${(fl * 1000).toFixed(0)} ms — the blade is feathering before the finish (washing out). Hold the blade squared until the handle is out of the water.` });
+    else if (fl > 0.4)
+      out.push({ type: "info", text: `Average feather lag ${(fl * 1000).toFixed(0)} ms — feathering quite late in the recovery; consider initiating the feather just after the tap-down.` });
+    else
+      out.push({ type: "good", text: `Feather timing is clean — average ${(fl * 1000).toFixed(0)} ms after the finish.` });
+
+    if (sl < 0)
+      out.push({ type: "warning", text: `Average square lead ${(sl * 1000).toFixed(0)} ms — the blade is still feathered at the catch (washing in). Square the blade earlier in the recovery.` });
+    else if (sl < 0.1)
+      out.push({ type: "info", text: `Average square lead ${(sl * 1000).toFixed(0)} ms — squaring at the very last moment leaves little margin for a clean entry. Aim to square ~100–200 ms before the catch.` });
+    else if (sl > 0.4)
+      out.push({ type: "info", text: `Average square lead ${(sl * 1000).toFixed(0)} ms — squaring very early; some rowers prefer this, but it exposes the blade to wind/water earlier in the recovery.` });
+    else
+      out.push({ type: "good", text: `Square-up is well-timed — average ${(sl * 1000).toFixed(0)} ms before the catch.` });
+  }
 
   return out;
 }
@@ -622,6 +699,22 @@ interface SessionRecord {
     avgCatchAngle?: number;        // degrees
     avgFinishAngle?: number;       // degrees
     avgPeakForce?: number;         // mean per-stroke peak |a|
+    /** Average tap-down time (s) — finish → blade extracted + feathered. */
+    avgTapDownTimeS?: number;
+    /** How many strokes contributed to avgTapDownTimeS — gates UI/insights (≥3). */
+    tapDownTimeStrokeCount?: number;
+    /** Drive as % of full stroke cycle. Reference target ≈ 40 % (Labbé et al. 2019). */
+    avgDrivePct?: number;
+    /** Mean per-stroke (mean force / peak force) during the drive. 1.0 = rectangular ideal. */
+    avgForceFlatness?: number;
+    /** How many strokes contributed to avgForceFlatness — gates UI/insights (≥3). */
+    flatnessStrokeCount?: number;
+    /** Feather lag (s) — time from finish to feather-complete. Positive = good. */
+    avgFeatherLagS?: number;
+    /** Square lead (s) — time from square-complete to next catch. Positive = good. */
+    avgSquareLeadS?: number;
+    /** True when ≥3 strokes had measurable feather + square crossings. */
+    sequencingValid?: boolean;
     insights?: Insight[];
     /** Compact chart-ready series — lets us render past-workout charts without
      *  the raw waveform. Populated when full analysis runs. */
@@ -1161,6 +1254,21 @@ function synthesizeFullFromLegacy(
     avgRecoverySec: 0,
     driveRecoveryRatio: 0,
     driveRecoveryFromDevice: false,
+    // Drive duty cycle, force flatness, feather/square sequencing — these
+    // depend on the raw waveform, so legacy snapshots fall back to whatever
+    // the slim summary persisted (or 0/false sentinels when missing).
+    avgTapDownTimeS: sm.avgTapDownTimeS ?? 0,
+    tapDownTimeStrokeCount: sm.tapDownTimeStrokeCount ?? (sm.avgTapDownTimeS ? 3 : 0),
+    avgDrivePct: sm.avgDrivePct ?? 0,
+    avgForceFlatness: sm.avgForceFlatness ?? 0,
+    // Carry the stroke count from the slim summary so historical sessions
+    // still display the Force Flatness tile (UI gates on count ≥ 3). When a
+    // legacy snapshot didn't persist a count but did persist an average we
+    // synthesise a "3" so the tile renders the persisted value.
+    flatnessStrokeCount: sm.flatnessStrokeCount ?? (sm.avgForceFlatness ? 3 : 0),
+    avgFeatherLagS: sm.avgFeatherLagS ?? 0,
+    avgSquareLeadS: sm.avgSquareLeadS ?? 0,
+    sequencingValid: sm.sequencingValid ?? false,
     // Boat run / sync — needs both raw boat and oar waveforms.
     boatSyncValid: false,
     avgBoatSyncR: 0,
@@ -1885,8 +1993,9 @@ export default function Analyzer() {
           symmetry: sym, instantSpm: instSpm,
           catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0, bladeArcM: 0,
           catchIndex: -1, finishIndex: -1,
-          catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, featherDeg: 0,
-          driveSec: 0, recoverySec: 0,
+          catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, tapDownTimeS: -1, featherDeg: 0,
+          driveSec: 0, recoverySec: 0, drivePct: 0, driveForceFlatness: -1,
+          featherLagS: -999, squareLeadS: -999,
           boatSyncR: NaN, catchImpact: NaN, recoveryCV: NaN,
         });
         lastT = d.time;
@@ -2186,6 +2295,76 @@ export default function Analyzer() {
           const ratio = Math.max(0, Math.min(1, vRec / vDrive));
           const featherDeg = Math.acos(ratio) * (180 / Math.PI);
           strokes[si].featherDeg = Math.round(featherDeg * 10) / 10;
+
+          // ── Feather / square sequencing ────────────────────────────────
+          // Only meaningful when the rower is actually feathering. Below
+          // 30° the rotation is too small to localise the crossing time
+          // reliably (noise on the vertical-axis signal dominates).
+          if (featherDeg >= 30) {
+            const THRESHOLD_DEG = 45;
+            const pitchAt = (idx: number): number => {
+              const r = Math.max(0, Math.min(1, Math.abs(lpV[idx]) / vDrive));
+              return Math.acos(r) * (180 / Math.PI);
+            };
+            // True threshold-crossing detection with sub-sample linear
+            // interpolation. The search window extends slightly BEFORE the
+            // finish (so an early feather / "washing out" shows up as a
+            // negative lag) and AFTER the next catch (so a late square /
+            // "washing in" shows up as a negative lead). The look-back is
+            // clamped to mid-drive and the look-forward to one extra cycle
+            // worth of recovery so we never bleed into adjacent strokes.
+            const lookBack    = Math.max(1, Math.round(sampleRate * 0.3));
+            const lookForward = Math.max(1, Math.round(sampleRate * 0.3));
+            const winStart = Math.max(driveMidIdx, fIdx - lookBack);
+            const winEnd   = Math.min(data.length - 1, nextCatchIdx + lookForward);
+            // Crossing time between samples i-1 and i, linearly interpolated:
+            //   t = t[i-1] + (THRESHOLD - p[i-1]) / (p[i] - p[i-1]) * (t[i] - t[i-1])
+            const crossT = (i: number, prevP: number, currP: number): number => {
+              const dp = currP - prevP;
+              if (Math.abs(dp) < 1e-9) return data[i].time;
+              const frac = (THRESHOLD_DEG - prevP) / dp;
+              const f = Math.max(0, Math.min(1, frac));
+              return data[i - 1].time + f * (data[i].time - data[i - 1].time);
+            };
+            // featherLagS: FIRST upward crossing (<45° → ≥45°) in the window.
+            // Sign comes naturally from finishT subtraction.
+            let featherCompleteT: number | null = null;
+            let prevP = pitchAt(winStart);
+            for (let i = winStart + 1; i <= winEnd; i++) {
+              const currP = pitchAt(i);
+              if (prevP < THRESHOLD_DEG && currP >= THRESHOLD_DEG) {
+                featherCompleteT = crossT(i, prevP, currP);
+                break;
+              }
+              prevP = currP;
+            }
+            if (featherCompleteT !== null) {
+              const lag = featherCompleteT - data[fIdx].time;
+              strokes[si].featherLagS = Math.round(lag * 1000) / 1000;
+              // Tap-down TIME = how long the extract + 90° rotation took,
+              // measured from finish to feather-complete. Only counted when
+              // the crossing happened AT OR AFTER the finish (a negative
+              // crossing means the rower feathered before extracting — that
+              // shows up as washing-out in featherLagS, not a tap-down time).
+              if (lag >= 0) strokes[si].tapDownTimeS = Math.round(lag * 1000) / 1000;
+            }
+            // squareLeadS: LAST downward crossing (≥45° → <45°) in the window.
+            // Walk forward keeping the most recent crossing; positive lead =
+            // squared before the next catch, negative = still feathered at
+            // the catch (washing in).
+            let squareCompleteT: number | null = null;
+            prevP = pitchAt(winStart);
+            for (let i = winStart + 1; i <= winEnd; i++) {
+              const currP = pitchAt(i);
+              if (prevP >= THRESHOLD_DEG && currP < THRESHOLD_DEG) {
+                squareCompleteT = crossT(i, prevP, currP);
+              }
+              prevP = currP;
+            }
+            if (squareCompleteT !== null) {
+              strokes[si].squareLeadS = Math.round((data[nextCatchIdx].time - squareCompleteT) * 1000) / 1000;
+            }
+          }
         }
       } else {
         // Mark every stroke's feather as "unmeasured" so the averaging step
@@ -2210,6 +2389,32 @@ export default function Analyzer() {
       const nextC = (si < strokes.length - 1) ? strokes[si + 1].catchIndex : -1;
       if (nextC > st.finishIndex) {
         st.recoverySec = Math.round((data[nextC].time - data[st.finishIndex].time) * 100) / 100;
+      }
+      // Drive duty cycle. Reference (Labbé et al. 2019): ~40 % drive / 60 %
+      // recovery. <35 % usually means rushing the drive (under-applied force);
+      // >50 % usually means rushing the recovery / not letting the boat run.
+      const cycle = st.driveSec + st.recoverySec;
+      if (cycle > 0) {
+        st.drivePct = Math.round((st.driveSec / cycle) * 1000) / 10;
+      }
+      // Force-profile flatness during the drive. Paper's coaching ideal is
+      // a "force profile as constant as possible" (rectangular), i.e. ratio
+      // close to 1. A pure triangular spike sits near 0.5. We sample from the
+      // smoothed s1magAvg signal (same one the stroke detector uses) so the
+      // flatness number is comparable stroke-to-stroke. Requires ≥3 samples
+      // between catch and finish — sub-3-sample drives have too few points
+      // for mean/peak to mean anything.
+      const driveSamples: number[] = [];
+      for (let i = st.catchIndex; i <= st.finishIndex && i < smoothed.length; i++) {
+        const v = smoothed[i].s1magAvg;
+        if (Number.isFinite(v)) driveSamples.push(v);
+      }
+      if (driveSamples.length >= 3) {
+        const peak = Math.max(...driveSamples);
+        if (peak > 0) {
+          const m = driveSamples.reduce((a, b) => a + b, 0) / driveSamples.length;
+          st.driveForceFlatness = Math.max(0, Math.min(1, Math.round((m / peak) * 1000) / 1000));
+        }
       }
     }
 
@@ -2607,8 +2812,36 @@ export default function Analyzer() {
       ? Math.round(meanOf(heightStrokes.map(s => s.finishHeightDeg)) * 10) / 10 : 0;
     const avgTapDownDeg      = heightStrokes.length > 0
       ? Math.round(meanOf(heightStrokes.map(s => s.tapDownDeg))      * 10) / 10 : 0;
+    // Tap-down TIME: average over strokes with a measurable extract→feather
+    // crossing (sentinel -1 filtered out). Reported in seconds.
+    const tapTimeStrokes = strokes.filter(s => s.tapDownTimeS >= 0);
+    const avgTapDownTimeS = tapTimeStrokes.length >= 3
+      ? Math.round(meanOf(tapTimeStrokes.map(s => s.tapDownTimeS)) * 1000) / 1000 : 0;
+    const tapDownTimeStrokeCount = tapTimeStrokes.length;
     const avgFeatherDeg      = featherStrokes.length > 0
       ? Math.round(meanOf(featherStrokes.map(s => s.featherDeg))     * 10) / 10 : 0;
+
+    // ── Drive duty cycle + force flatness + feather/square sequencing ─────
+    // Aggregates over strokes that actually have valid catch/finish indices.
+    // Reference for the drive% target: Labbé et al. 2019 (Physics of rowing
+    // oars), citing a ~40 % drive / 60 % recovery split for elite rowing,
+    // and "a good rowing stroke corresponds to a force profile as constant
+    // as possible" — i.e. mean(force)/peak(force) → 1.
+    const drivePctStrokes = strokes.filter(s => s.drivePct > 0);
+    const avgDrivePct = drivePctStrokes.length > 0
+      ? Math.round(meanOf(drivePctStrokes.map(s => s.drivePct)) * 10) / 10 : 0;
+    const flatnessStrokes = strokes.filter(s => s.driveForceFlatness >= 0);
+    const avgForceFlatness = flatnessStrokes.length > 0
+      ? Math.round(meanOf(flatnessStrokes.map(s => s.driveForceFlatness)) * 1000) / 1000 : 0;
+    // Feather/square sequencing — only strokes where the rower is actually
+    // feathering will have non-sentinel values. Sentinel = -999.
+    const featherLagStrokes  = strokes.filter(s => s.featherLagS  > -900);
+    const squareLeadStrokes  = strokes.filter(s => s.squareLeadS > -900);
+    const avgFeatherLagS = featherLagStrokes.length > 0
+      ? Math.round(meanOf(featherLagStrokes.map(s => s.featherLagS)) * 1000) / 1000 : 0;
+    const avgSquareLeadS = squareLeadStrokes.length > 0
+      ? Math.round(meanOf(squareLeadStrokes.map(s => s.squareLeadS)) * 1000) / 1000 : 0;
+    const sequencingValid = featherLagStrokes.length >= 3 && squareLeadStrokes.length >= 3;
     // Stroke-to-stroke variability of catch height — high CV = inconsistent
     // handle height at the catch.
     const heightCVPct = (() => {
@@ -2880,6 +3113,8 @@ export default function Analyzer() {
       forceCV, forceTrendPct, avgSymmetry, symTrendPct,
       symmetryMeasurable,
       popupCount, popupStrokeCount,
+      avgDrivePct, avgForceFlatness, flatnessStrokeCount: flatnessStrokes.length,
+      avgFeatherLagS, avgSquareLeadS, sequencingValid,
     });
 
     return {
@@ -2897,8 +3132,10 @@ export default function Analyzer() {
       phases, deviationGroups,
       drillSegments, totalDrillTime,
       avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, avgBladeArcM, arcCVPct,
-      avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
+      avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgTapDownTimeS, tapDownTimeStrokeCount, avgFeatherDeg, heightCVPct,
       avgDriveSec, avgRecoverySec, driveRecoveryRatio, featherCVPct,
+      avgDrivePct, avgForceFlatness, flatnessStrokeCount: flatnessStrokes.length,
+      avgFeatherLagS, avgSquareLeadS, sequencingValid,
       // Device-truth metrics from NK SpeedCoach (optional — present only when
       // an NK CSV was uploaded with the session). Drives extra KPI cards and
       // the per-stroke pace/SPM charts in the NK panel.
@@ -3047,6 +3284,14 @@ export default function Analyzer() {
       avgRate:         s.avgStrokeRate,
       symmetryScore:   s.symmetryScore,
       symmetryMeasurable: s.symmetryMeasurable,
+      avgTapDownTimeS: s.avgTapDownTimeS,
+      tapDownTimeStrokeCount: s.tapDownTimeStrokeCount,
+      avgDrivePct:     s.avgDrivePct,
+      avgForceFlatness: s.avgForceFlatness,
+      flatnessStrokeCount: s.flatnessStrokeCount,
+      avgFeatherLagS:  s.avgFeatherLagS,
+      avgSquareLeadS:  s.avgSquareLeadS,
+      sequencingValid: s.sequencingValid,
       forceCV:         s.forceCV,
       spmCV:           s.spmCV,
       forceTrendPct:   s.forceTrendPct,
@@ -5700,6 +5945,22 @@ export default function Analyzer() {
                     : stats.avgTapDownDeg > 1.5 ? "text-primary"
                     : "text-orange-500",
                 },
+                (() => {
+                  const t = stats.avgTapDownTimeS;
+                  const n = stats.tapDownTimeStrokeCount;
+                  return {
+                    label: "Tap-down Time",
+                    value: (n >= 3 && t > 0) ? `${(t * 1000).toFixed(0)} ms` : "—",
+                    sub: (n < 3 || t <= 0) ? "Need feathered strokes"
+                      : t <= 0.25 ? "Quick extract + rotate"
+                      : t <= 0.4  ? "Moderate extract + rotate"
+                      : "Slow extract + rotate",
+                    color: (n < 3 || t <= 0) ? "text-muted-foreground"
+                      : t <= 0.25 ? "text-green-600 dark:text-green-400"
+                      : t <= 0.4  ? "text-primary"
+                      : "text-orange-500",
+                  };
+                })(),
                 {
                   label: "Feather",
                   value: fmt(stats.avgFeatherDeg.toFixed(0), "°"),
@@ -5736,6 +5997,71 @@ export default function Analyzer() {
                     : stats.featherCVPct < 25 ? "text-orange-500"
                     : "text-red-500",
                 },
+                // ── Labbé et al. 2019 derived metrics ─────────────────────
+                (() => {
+                  const dp = stats.avgDrivePct;
+                  return {
+                    label: "Drive %",
+                    value: dp > 0 ? `${dp.toFixed(0)}%` : "—",
+                    sub: dp === 0 ? "Need stroke detection"
+                      : dp >= 35 && dp <= 45 ? "On target (~40% ref)"
+                      : dp < 35 ? "Drive short / rushed"
+                      : "Recovery short / rushing",
+                    color: dp === 0 ? "text-muted-foreground"
+                      : dp >= 35 && dp <= 45 ? "text-green-600 dark:text-green-400"
+                      : dp < 30 || dp > 55 ? "text-red-500"
+                      : "text-orange-500",
+                  };
+                })(),
+                (() => {
+                  const f = stats.avgForceFlatness;
+                  const n = stats.flatnessStrokeCount;
+                  return {
+                    label: "Force Flatness",
+                    value: (n >= 3 && f > 0) ? `${(f * 100).toFixed(0)}%` : "—",
+                    sub: (n < 3 || f <= 0) ? "Need 3+ strokes"
+                      : f >= 0.7 ? "Well-distributed power"
+                      : f >= 0.55 ? "Moderately peaky"
+                      : "Very peaky / spiked",
+                    color: (n < 3 || f <= 0) ? "text-muted-foreground"
+                      : f >= 0.7 ? "text-green-600 dark:text-green-400"
+                      : f >= 0.55 ? "text-orange-500"
+                      : "text-red-500",
+                  };
+                })(),
+                (() => {
+                  const fl = stats.avgFeatherLagS;
+                  const ok = stats.sequencingValid;
+                  return {
+                    label: "Feather Lag",
+                    value: ok ? `${(fl * 1000).toFixed(0)} ms` : "—",
+                    sub: !ok ? "No feathering detected"
+                      : fl < 0 ? "Feathering before finish"
+                      : fl >= 0.05 && fl <= 0.25 ? "Clean release"
+                      : fl > 0.25 ? "Late feather"
+                      : "Very early feather",
+                    color: !ok ? "text-muted-foreground"
+                      : fl < 0 ? "text-red-500"
+                      : fl >= 0.05 && fl <= 0.25 ? "text-green-600 dark:text-green-400"
+                      : "text-orange-500",
+                  };
+                })(),
+                (() => {
+                  const sl = stats.avgSquareLeadS;
+                  const ok = stats.sequencingValid;
+                  return {
+                    label: "Square Lead",
+                    value: ok ? `${(sl * 1000).toFixed(0)} ms` : "—",
+                    sub: !ok ? "No feathering detected"
+                      : sl < 0 ? "Squaring after catch"
+                      : sl >= 0.1 ? "Well-timed square-up"
+                      : "Last-moment square",
+                    color: !ok ? "text-muted-foreground"
+                      : sl < 0 ? "text-red-500"
+                      : sl >= 0.1 ? "text-green-600 dark:text-green-400"
+                      : "text-orange-500",
+                  };
+                })(),
               ];
             })().map(({ label, value, sub, color }) => (
               <Card key={label}>

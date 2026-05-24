@@ -174,12 +174,23 @@ catchPitch  = pitch(catchIdx)
 finishPitch = pitch(finishIdx)`}</Block>,
       },
       {
-        name: "Tap-down",
+        name: "Tap-down (height change)",
         units: "degrees",
         what: "How much additional downward pitch the handle takes in the 0.35 s right after the finish — the wrist 'tap' that extracts the blade cleanly.",
         inputs: "Pitch trace from finishIdx to finishIdx + 0.35 s.",
         formula: <Block>tapDownDeg = max(0, maxPitchInWindow − finishPitch)</Block>,
         notes: <>&gt; 4° crisp extraction · 1.5 – 4° moderate · &lt; 1.5° soft / no tap.</>,
+      },
+      {
+        name: "Tap-down time",
+        units: "milliseconds",
+        what: "How long the extract-and-rotate motion actually takes: from the finish until the blade is both out of the water and rotated to a feathered state (pitch crossing 45° upward). Complements the tap-down height-change metric — a crisp tap with a quick rotation is the ideal release.",
+        inputs: "The same recovery pitch trace used by feather lag, with linear interpolation between samples for sub-sample timing. Only counted when the crossing falls AT or AFTER the finish — earlier crossings are washing-out and are reported on featherLagS instead.",
+        formula: <Block>{`featherUpT     = first sample in window where pitch(i−1) < 45° ≤ pitch(i)
+                 (linearly interpolated between i−1 and i)
+tapDownTimeS   = featherUpT − t(finishIdx)            (only when ≥ 0)
+avgTapDownTimeS = mean(tapDownTimeS) over ≥ 3 measurable strokes`}</Block>,
+        notes: <>≤ 250 ms green (quick) · 250 – 400 ms amber · &gt; 400 ms slow. Sentinel <Code>-1</Code> per stroke when the rower wasn't feathering or the crossing fell before the finish; session average suppressed until at least 3 strokes contribute.</>,
       },
       {
         name: "Feather angle",
@@ -201,6 +212,49 @@ feather  = acos(ratio) × 180/π`}</Block>,
         what: "Same coefficient-of-variation formula as arc consistency, applied to per-stroke pitch and feather values respectively.",
         inputs: "All strokes with a valid (non-sentinel) reading.",
         formula: <Block>{`CV% = (sd / mean) × 100`}</Block>,
+      },
+      {
+        name: "Drive % (duty cycle)",
+        units: "% of full stroke cycle",
+        what: "Fraction of each stroke cycle spent in the drive (catch → finish). Labbé et al. 2019 (Physics of rowing oars) cite a ~40 % drive / 60 % recovery split as the canonical elite-rowing target.",
+        inputs: "Per-stroke catch index, finish index, and next-catch index from boat-sensor stroke detection.",
+        formula: <Block>{`driveSec   = t(finishIdx)    − t(catchIdx)
+cycleSec   = t(nextCatchIdx) − t(catchIdx)
+drivePct   = driveSec / cycleSec × 100   (only when cycleSec > 0)
+avgDrivePct = mean(drivePct) over strokes with valid cycle`}</Block>,
+        notes: <>35 – 45 % green (on target) · 30 – 35 % or 45 – 55 % amber · &lt; 30 % or &gt; 55 % red. Reference: Labbé R., Boucher J.-P., Clanet C., Benzaquen M. (2019).</>,
+      },
+      {
+        name: "Force flatness (mean / peak)",
+        units: "ratio 0 – 1 (displayed × 100)",
+        what: "How rectangular the drive-phase force profile is. Labbé et al. 2019 show that, for a given average force, the most efficient stroke is the one with the flattest force profile — i.e. mean force / peak force as close to 1 as physically possible. A peaky / triangular profile wastes effort.",
+        inputs: "Smoothed boat-sensor magnitude (s1magAvg) sampled between catchIdx and finishIdx, per stroke (requires ≥ 3 samples).",
+        formula: <Block>{`window      = smoothed[catchIdx .. finishIdx].s1magAvg
+flatness    = mean(window) / max(window)   (per stroke)
+avgFlatness = mean(flatness) over strokes with valid window`}</Block>,
+        notes: <>≥ 0.70 green (well-distributed) · 0.55 – 0.70 amber (moderately peaky) · &lt; 0.55 red (very spiked). Sentinel <Code>-1</Code> when the drive window had &lt; 3 samples.</>,
+      },
+      {
+        name: "Feather lag · square lead",
+        units: "milliseconds",
+        what: "Where the blade rotation actually happens relative to the catch and finish. Feather lag = how long after the finish the blade reaches a feathered state. Square lead = how long before the next catch the blade is fully squared again. Negative values mean the rower is feathering early (washing out) or squaring late (washing in).",
+        inputs: "Same accelerometer-derived pitch trace as the catch/finish pitch metric, walked sample-by-sample over a window that extends ~0.3 s before the finish and ~0.3 s past the next catch (clamped to mid-drive / data bounds). A 45° threshold separates squared (&lt; 45°) from feathered (≥ 45°) states; true threshold crossings are detected with linear interpolation between samples for sub-sample timing — and because the window extends past finish/catch, lag and lead carry a real sign.",
+        formula: <Block>{`pitch(i)    = acos(|vertical[i]| / |v|_drive) × 180/π
+window      = [max(driveMid, finishIdx − 0.3 s),  min(end, nextCatchIdx + 0.3 s)]
+# True crossings with sub-sample interpolation:
+featherUpT  = first i in window where pitch(i−1) < 45° ≤ pitch(i),
+              interpolated:  t(i−1) + (45 − p(i−1))/(p(i) − p(i−1)) · (t(i) − t(i−1))
+squareDnT   = last  i in window where pitch(i−1) ≥ 45° > pitch(i),
+              interpolated the same way
+featherLagS = featherUpT  − t(finishIdx)
+squareLeadS = t(nextCatchIdx) − squareDnT`}</Block>,
+        notes: (
+          <>
+            Only computed for strokes whose featherDeg ≥ 30° (the rower is actually feathering). Sentinel <Code>-999</Code> otherwise.
+            Targets: feather lag 50 – 250 ms green · square lead ≥ 100 ms green. Any negative value flips the tile to red and triggers a "washing out / washing in" insight.
+            Session averages are suppressed unless at least 3 strokes had measurable crossings on each side.
+          </>
+        ),
       },
     ],
   },
