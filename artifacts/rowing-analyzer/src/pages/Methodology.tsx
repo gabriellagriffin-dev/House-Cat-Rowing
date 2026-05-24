@@ -329,25 +329,38 @@ spmCV = (sd / mean) × 100`}</Block>,
         notes: <>&lt; 8% excellent · 8 – 15% moderate · &gt; 15% high variability.</>,
       },
       {
-        name: "Per-piece rate / arc consistency (with optional target)",
-        units: "% CV  OR  ± spm/° (% off target)",
-        what: "Each piece in the Session Breakdown gets its own rate and arc consistency — restricted to the strokes inside that piece, so a steady piece doesn't get penalised for a different piece's tempo change. When you enter the rate or arc you were TRYING to hold (Target column), the metric switches from CV around the piece mean to root-mean-square deviation from your target, which answers \"did I hit the plan?\" instead of just \"was I steady?\". A rower who held a perfect 22 spm when planning a 24 spm piece gets a great CV but a bad vs-target number — which is the honest call.",
-        inputs: "instantSpm and arcDeg arrays restricted to the piece window. Optional per-piece targets entered in the table.",
-        formula: <Block>{`# No target → coefficient of variation
-mean = (Σ xᵢ) / n
-sd   = √(Σ (xᵢ - mean)² / n)
-CV%  = (sd / mean) × 100
+        name: "Per-piece rate vs target",
+        units: "± spm (% of strokes within ±1 spm of target)",
+        what: "Per-piece rate consistency is ONLY rendered when you tell the table what rate you were trying to hold (Target spm column). The reason: 'consistency around the piece mean' is a misleading number on its own — a rower who held a perfect 22 spm when the call was 20 looks great, and a rower doing a clean 18 → 24 rate ramp looks terrible. The honest question is always \"how often were you ON the rate I called?\". The cell shows RMS deviation from your target plus the share of strokes that landed inside ±1 spm of it.",
+        inputs: "instantSpm of every stroke inside the piece window. Per-piece target spm entered in the Target column.",
+        formula: <Block>{`# Per-piece target required (cell shows "Set target" otherwise)
+rmse     = √( Σ (spmᵢ - target)² / n )
+onCount  = #{ i : |spmᵢ - target| ≤ 1 }
+onRate%  = (onCount / n) × 100
+pctOff   = (rmse / target) × 100
 
-# Target set → root-mean-square deviation from target
-rmse    = √( Σ (xᵢ - target)² / n )
-pctOff  = (rmse / target) × 100
-
-# Reported as "±rmse (pctOff%)"`}</Block>,
+# Displayed as "±rmse (onRate% on)" — colour by pctOff`}</Block>,
         notes: (
           <>
-            Thresholds for vs-target rate: <Code>&lt; 4%</Code> on plan · <Code>4 – 10%</Code> drifting · <Code>&gt; 10%</Code> off the plan. For arc: <Code>&lt; 5% · 5 – 12% · &gt; 12%</Code>. Targets are stored per-workout in the browser; they do not currently persist with the saved session.
+            Colour thresholds (pctOff): <Code>&lt; 4%</Code> on plan · <Code>4 – 10%</Code> drifting · <Code>&gt; 10%</Code> off the plan. Targets are stored per-workout in the browser; they do not currently persist with the saved session.
           </>
         ),
+      },
+      {
+        name: "Per-piece arc consistency (rate-normalised)",
+        units: "% residual CV (or ±° vs target arc if set)",
+        what: "Restricted to strokes inside the piece. Because blade arc legitimately shrinks as stroke rate climbs, we first fit a per-piece line arc ≈ a + b·spm and report the CV of the residuals instead of raw arc CV — so a rate ramp inside the piece doesn't inflate the score. With a Target arc set, the cell switches to RMS-vs-plan in degrees.",
+        inputs: "arcDeg and instantSpm arrays restricted to the piece window. Optional per-piece target arc.",
+        formula: <Block>{`# No target → rate-normalised residual CV
+slope, intercept = linReg(spm, arc)
+residᵢ            = arcᵢ - (intercept + slope · spmᵢ)
+residCV%          = sd(resid) / mean(arc) × 100
+# (Falls back to plain CV when n < 5 or sd(spm) < 0.5.)
+
+# Target set → RMS deviation from plan
+rmse    = √( Σ (arcᵢ - target)² / n )
+pctOff  = (rmse / target) × 100`}</Block>,
+        notes: <>&lt; 8% excellent · 8 – 15% moderate · &gt; 15% high variability.</>,
       },
       {
         name: "Force CV (power consistency)",

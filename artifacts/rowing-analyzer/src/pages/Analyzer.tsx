@@ -6381,12 +6381,12 @@ export default function Analyzer() {
             <CardDescription>
               {stats.phases.filter(p => p.segType === "rowing").length} rowing piece{stats.phases.filter(p => p.segType === "rowing").length !== 1 ? "s" : ""}
               {stats.phases.filter(p => p.segType === "drill").length > 0 ? ` + ${stats.phases.filter(p => p.segType === "drill").length} drill segment${stats.phases.filter(p => p.segType === "drill").length !== 1 ? "s" : ""}` : ""} detected.
-              Force is the deviation from your session average. Rate &amp; arc consistency are per-piece — enter a target below to switch from "how steady was it" (CV) to "how close to the plan" (RMS deviation).
+              Force is the deviation from your session average. Rate consistency requires a target rate per piece — without one, holding the wrong rate steadily would look "perfect" and a clean rate ramp would look "bad". Arc consistency is rate-normalised so legitimate arc-shrinks-with-rate doesn't get punished.
             </CardDescription>
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <p className="text-xs text-muted-foreground mb-3">
-              Tip: enter the rate / arc you were trying to hit in the <span className="font-medium text-foreground">Target</span> cells — the consistency columns then switch from "how steady was your rhythm" (CV around the piece mean) to "how close did you get to the plan" (RMS deviation from your target).
+              Tip: enter the rate you were trying to hold in the <span className="font-medium text-foreground">Target spm</span> cell — Rate vs target then reports RMS deviation from plan plus the % of strokes within ±1 spm of target. Target arc is optional (it switches the Arc cons. column from rate-normalised residual CV to RMS-vs-plan).
             </p>
             <table className="w-full text-sm">
               <thead>
@@ -6396,11 +6396,11 @@ export default function Analyzer() {
                   <th className="text-center py-2 px-3 font-medium">Duration</th>
                   <th className="text-center py-2 px-3 font-medium">Strokes</th>
                   <th className="text-center py-2 px-3 font-medium">Avg Rate</th>
-                  <th className="text-center py-2 px-3 font-medium" title="Optional planned rate. Leave blank to fall back to CV around the piece mean.">Target spm</th>
-                  <th className="text-center py-2 px-3 font-medium" title="Rate consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Rate cons.</th>
+                  <th className="text-center py-2 px-3 font-medium" title="The rate you were trying to hold for this piece (spm). Required for the Rate cons. column to render.">Target spm</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Rate consistency: RMS deviation of stroke rate from your target spm, plus the % of strokes that landed within ±1 spm of target. Requires a target — there is no meaningful 'consistency' number without one.">Rate vs target</th>
                   <th className="text-center py-2 px-3 font-medium">Avg Arc</th>
                   <th className="text-center py-2 px-3 font-medium" title="Optional planned arc in degrees. Leave blank to fall back to rate-normalised residual CV inside the piece.">Target arc</th>
-                  <th className="text-center py-2 px-3 font-medium" title="Arc consistency: RMS deviation from target if set, otherwise CV% around the piece mean.">Arc cons.</th>
+                  <th className="text-center py-2 px-3 font-medium" title="Arc consistency: RMS deviation from target arc if set, otherwise rate-normalised residual CV (variability left after subtracting the arc-vs-rate slope inside the piece).">Arc cons.</th>
                   <th className="text-center py-2 px-3 font-medium">Force vs avg</th>
                   {stats.symmetryMeasurable && (
                     <th className="text-center py-2 px-3 font-medium" title="Port-vs-starboard balance per piece. Only shown when both oars carry a sensor.">Symmetry</th>
@@ -6445,26 +6445,32 @@ export default function Analyzer() {
                         />
                       ) : "—"}
                     </td>
-                    {/* Rate consistency — RMS-vs-target when target set, else CV-around-mean. Both fields may be missing on legacy saved snapshots, hence the explicit nullish guards. */}
+                    {/* Rate consistency — REQUIRES a target rate. Per the user's
+                        coaching brief, rate CV around the piece mean is not a
+                        meaningful technical metric: a rower doing a clean rate
+                        ramp gets a "bad" CV for following the plan, and a rower
+                        holding 22 spm when asked for 20 gets a "perfect" CV
+                        for missing the call. The honest question is always
+                        "how often were you ON the target rate" — RMS deviation
+                        from the planned spm, plus % of strokes inside ±1 spm. */}
                     <td className="text-center py-2.5 px-3">
                       {(() => {
                         if (ph.segType !== "rowing" || ph.avgRate <= 0) return <span className="text-muted-foreground">—</span>;
                         const tgt = pieceTargets[ph.pieceNumber]?.targetRate;
                         const samples = ph.spmSamples ?? [];
-                        if (tgt && tgt > 0 && samples.length > 0) {
-                          const rmse = Math.sqrt(samples.reduce((a, v) => a + (v - tgt) ** 2, 0) / samples.length);
-                          const pctOff = (rmse / tgt) * 100;
-                          const color = pctOff < 4 ? "text-green-600 dark:text-green-400" : pctOff < 10 ? "text-orange-500" : "text-red-500";
-                          return (
-                            <span className={`text-xs font-medium ${color}`} title={`Avg ${ph.avgRate} vs target ${tgt} spm. RMS deviation: ±${rmse.toFixed(2)} spm (${pctOff.toFixed(1)}%).`}>
-                              ±{rmse.toFixed(1)} <span className="text-muted-foreground">({pctOff.toFixed(1)}%)</span>
-                            </span>
-                          );
+                        if (!tgt || tgt <= 0 || samples.length === 0) {
+                          return <span className="text-muted-foreground text-xs italic" title="Rate consistency is only meaningful against a planned rate — e.g. 20 min @ 20 spm. Enter the target spm you were trying to hold in the Target column.">Set target</span>;
                         }
-                        const cv = ph.spmCV;
-                        if (cv === undefined || cv === null || !Number.isFinite(cv)) return <span className="text-muted-foreground" title="Per-piece CV wasn't stored with this past workout. Re-upload the original file to see it.">—</span>;
-                        const color = cv < 8 ? "text-green-600 dark:text-green-400" : cv < 15 ? "text-orange-500" : "text-red-500";
-                        return <span className={`text-xs font-medium ${color}`} title="CV around the piece mean. Set a target to switch to deviation-from-plan.">{cv.toFixed(1)}% CV</span>;
+                        const rmse = Math.sqrt(samples.reduce((a, v) => a + (v - tgt) ** 2, 0) / samples.length);
+                        const pctOff = (rmse / tgt) * 100;
+                        const onRate = samples.filter(v => Math.abs(v - tgt) <= 1).length;
+                        const onRatePct = (onRate / samples.length) * 100;
+                        const color = pctOff < 4 ? "text-green-600 dark:text-green-400" : pctOff < 10 ? "text-orange-500" : "text-red-500";
+                        return (
+                          <span className={`text-xs font-medium ${color}`} title={`Avg ${ph.avgRate} vs target ${tgt} spm. RMS deviation: ±${rmse.toFixed(2)} spm. ${onRate} of ${samples.length} strokes (${onRatePct.toFixed(0)}%) were within ±1 spm of target.`}>
+                            ±{rmse.toFixed(1)} <span className="text-muted-foreground">({onRatePct.toFixed(0)}% on)</span>
+                          </span>
+                        );
                       })()}
                     </td>
                     {/* Avg Arc — arc tooltip uses rate-normalised wording */}
