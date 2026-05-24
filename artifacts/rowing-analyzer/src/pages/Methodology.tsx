@@ -116,12 +116,31 @@ finishAngle = isBowRigger ? -rawCatch  : rawFinish`}</Block>,
         formula: <Block>arcDeg = |finishAngle − catchAngle|</Block>,
       },
       {
-        name: "Stroke length",
+        name: "Stroke length (handle travel)",
         units: "metres",
-        what: "Linear distance the handle travels during the drive. A pure geometric conversion from arc.",
+        what: "Linear distance the rower's hands travel during the drive — what an on-board stroke coach displays. This is NOT the same as the propulsive distance through the water (see 'Blade arc' below).",
         inputs: "Arc (radians), inboard length (m) from boat config — defaults: 0.88 m sculling, 1.14 m sweep.",
         formula: <Block>{`strokeLength_m = arcRadians × inboard_m
               = (arcDeg × π / 180) × inboard_m`}</Block>,
+        notes: (
+          <>
+            Pulman (Oxford, "The Physics of Rowing", eq. 4) frames the oar as a <strong>class-1 lever</strong> in the boat frame: effort at the handle, fulcrum at the pin, load at the blade. Handle travel is the input distance; the blade travels further by the gearing ratio <Code>outboard / inboard</Code>.
+          </>
+        ),
+      },
+      {
+        name: "Blade arc (propulsive distance)",
+        units: "metres",
+        what: "Arc length the blade tip sweeps through the water during the drive. This is the physically work-doing distance — momentum is transferred to the water along this path, not along the handle path.",
+        inputs: "Arc (radians), outboard length = oarLength − inboard (m) from boat config — defaults: 2.00 m sculling, 2.60 m sweep when oar length is unset.",
+        formula: <Block>{`outboard_m  = oarLength_m − inboard_m
+bladeArc_m  = arcRadians × outboard_m
+gearing     = outboard_m / inboard_m`}</Block>,
+        notes: (
+          <>
+            From the bank, the same oar is observed as a <strong>class-2 lever</strong> (Pulman, fig. 4): the blade is the fulcrum and the boat is levered past the (nearly) stationary blade. Heavier gearing (longer outboard, shorter inboard) increases blade arc per degree of handle sweep but raises the load on the rower in proportion — the trade-off coaches tune with span and inboard.
+          </>
+        ),
       },
       {
         name: "Arc consistency (CV)",
@@ -307,7 +326,11 @@ avgBoatSyncR = mean of per-stroke r (NaN strokes excluded)`}</Block>,
         formula: <Block>{`catchPeak = max( s1mag[k] )  for catchIdx ± 0.2 s
 baseline  = median( s1mag during previous recovery, trimmed )
 catchImpact = max(0, catchPeak - baseline)`}</Block>,
-        notes: <>Using the median (not a single midpoint sample) keeps a stray spike from biasing the baseline.</>,
+        notes: (
+          <>
+            Physically the spike is <strong>inertial drag</strong> (Pulman, "The Physics of Rowing", §III: the dominant drag on a moving shell is the <Code>½ρv²A</Code> momentum exchange with water displaced ahead of the bows). A slow catch leaves the blade in the water before its lift-generating leading-edge vortex sheds (Young 1997; Pulman §V) — the boat decelerates instead of being pulled past the blade. Using the median (not a single midpoint sample) for the baseline keeps a stray spike from biasing it.
+          </>
+        ),
       },
       {
         name: "Recovery smoothness",
@@ -317,7 +340,63 @@ catchImpact = max(0, catchPeak - baseline)`}</Block>,
         formula: <Block>{`mean = avg(s1mag)
 sd   = √( Σ (s1mag - mean)² / n )
 recoveryCV = (sd / mean) × 100`}</Block>,
-        notes: <>The metric is only emitted when the recovery baseline mean is &gt; 0.1 — otherwise the sensor was effectively dead and the ratio would explode.</>,
+        notes: (
+          <>
+            During the recovery the crew slides toward the stern at velocity <Code>v_c</Code>, so by momentum conservation the boat surges forward by <Code>v_b = (m_c / m_b) · v_c</Code> (Pulman eq. 1; Brearley &amp; de Mestre 1996). A smooth recovery converts that surge into glide; a bouncy one disrupts it. The metric is only emitted when the recovery baseline mean is &gt; 0.1 — otherwise the sensor was effectively dead and the ratio would explode.
+          </>
+        ),
+      },
+    ],
+  },
+  {
+    icon: Sparkles,
+    title: "Physics & references",
+    blurb:
+      "The drag model and lever-class framing above follow Chris Pulman's \"The Physics of Rowing\" (Gonville & Caius College, University of Cambridge). The metrics this app computes from accelerometers are designed to be consistent with that model.",
+    metrics: [
+      {
+        name: "Drag scaling — why effort doesn't scale linearly with speed",
+        what: "For a rowing shell at race pace, inertial drag (momentum given to the water displaced ahead of the bows) dominates over skin and wave drag. The resistive force scales with v² and the power required scales with v³, so doubling boat speed costs 8× the power.",
+        inputs: "Hull cross-section A, water density ρ, boat speed v.",
+        formula: <Block>{`R = ½ · C_D · ρ · A · v²       (Pulman eq. 9)
+P = R · v = ½ · C_D · ρ · A · v³  (Pulman eq. 10)`}</Block>,
+        notes: (
+          <>
+            This is why "force trend" matters more than average force in isolation — sustaining a 5% higher boat speed for the same piece needs roughly <Code>1.05³ ≈ 16%</Code> more power. The app cannot compute absolute power without a GPS speed source, but force trend, recovery smoothness, and catch impact are the accelerometer-side levers that show whether the rower is holding the power profile that produced their speed.
+          </>
+        ),
+      },
+      {
+        name: "Recovery surge — boat motion during the slide",
+        what: "While the blades are out of the water the crew slides toward the stern; momentum conservation predicts the boat must surge forward by mc/mb × vc. This is why a well-timed boat moves fastest with the blades out of the water — and why the recovery deserves its own consistency metric.",
+        inputs: "Crew mass m_c (sum of rower weights), boat mass m_b (shell weight), crew slide velocity v_c.",
+        formula: <Block>{`m_c · v_t + m_b · v_t
+  = m_c · (v_t − v_c) + m_b · (v_t + v_b)
+⇒ v_b = (m_c / m_b) · v_c       (Pulman eq. 1)`}</Block>,
+        notes: (
+          <>
+            Both boat mass and rower weight are stored in the boat config (kg / lb, with unit conversion), so the predicted surge ratio per boat is well-defined; recovery smoothness CV is the direct measurement of whether the rower preserved or disrupted that surge.
+          </>
+        ),
+      },
+      {
+        name: "Quick catch, quick finish — vortex shedding rationale",
+        what: "Young (1997) and Pulman §V show the blade generates lift from a bound vortex during the early and late stages of the stroke, while in the middle phase propulsion comes from momentum exchange with stalled water. A slow catch delays the leading-edge vortex from shedding, killing the lift; a slow finish leaves the blade exposed to inertial drag after its vortex has shed.",
+        inputs: "Stroke-coach catch/finish timing, which the app surfaces as catch impact and (via drive duration) the catch-to-mid-drive interval.",
+        formula: <Block>{`Lift / drag on the blade:
+F_L = ½ · C_L · ρ · A · v²       (Pulman eq. 16)
+F_D = ½ · C_D · ρ · A · v²       (Pulman eq. 15)
+
+Dynamic pressure in the lift phase
+is ~9× that of the stall phase
+(but the longitudinal component is
+small until α ≈ 90°).`}</Block>,
+        notes: (
+          <>
+            <strong>References:</strong>{" "}
+            Pulman, "The Physics of Rowing" (Gonville &amp; Caius, Univ. of Cambridge); Brearley &amp; de Mestre, "Modelling the Rowing Stroke and Increasing its Efficiency" (3rd Conf. Maths &amp; Computers in Sport, Bond Univ., 1996); Lazauskas, "A Performance Prediction Model of Rowing Races" (1997); van Holst, "Simulation of Rowing" (2004); Young, "Hydrodynamic Lift in the Sculling Stroke" (Univ. of Washington, 1997).
+          </>
+        ),
       },
     ],
   },

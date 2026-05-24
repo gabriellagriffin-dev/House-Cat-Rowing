@@ -62,6 +62,9 @@ interface Stroke {
   finishAngle: number;  // estimated oar angle at blade exit (°)
   arcDeg: number;       // total arc swept = |finish - catch| (°)
   strokeLength: number; // handle travel during drive (metres) = arc_rad × inboard
+  bladeArcM:    number; // blade tip arc length through water (metres) = arc_rad × outboard
+                        // — outboard = oarLength − inboard. This is the physically
+                        // propulsive distance (Pulman, Oxford 2008, eq. 4 — class-1 lever).
   // Sample indices of the catch/finish for this stroke, used downstream to
   // sample the oar's vertical-axis reading for height/feather metrics.
   // -1 when the angle pass couldn't locate them.
@@ -1096,6 +1099,8 @@ function synthesizeFullFromLegacy(
     popupCount: sm.popupCount ?? 0,
     avgArcDeg: sm.avgArcDeg ?? arcMean,
     avgStrokeLength: sm.avgStrokeLength ?? 0,
+    avgBladeArcM: 0,
+    outboardM: 0,
     avgCatchAngle: sm.avgCatchAngle ?? 0,
     avgFinishAngle: sm.avgFinishAngle ?? 0,
     avgPeakForce: sm.avgPeakForce ?? 0,
@@ -1847,7 +1852,7 @@ export default function Analyzer() {
           strokeNumber: strokes.length + 1,
           time: d.time, duration: dur, peakForce: d.s1magAvg,
           symmetry: sym, instantSpm: instSpm,
-          catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0,
+          catchAngle: 0, finishAngle: 0, arcDeg: 0, strokeLength: 0, bladeArcM: 0,
           catchIndex: -1, finishIndex: -1,
           catchHeightDeg: 0, finishHeightDeg: 0, tapDownDeg: 0, featherDeg: 0,
           driveSec: 0, recoverySec: 0,
@@ -2496,16 +2501,32 @@ export default function Analyzer() {
     const boatSyncValid = (strokes as unknown as { oarHeightValid?: boolean }).oarHeightValid === true
       && syncStrokes.length >= 3;
 
-    // ── Stroke length (handle travel during drive) ──────────────────────────
-    // stroke_length_m = arc_radians × inboard_metres. Use the user-supplied
-    // inboard from boat config when set; otherwise fall back to defaults
-    // (sculling 0.88 m, sweep 1.14 m).
+    // ── Stroke length (handle travel) & blade arc (water travel) ───────────
+    // Pulman, "The Physics of Rowing" (Oxford 2008) frames the oar as a
+    // class-1 lever in the boat frame (eq. 4: L = E × b/a, gearing = outboard
+    // /inboard). Handle travel = arc_rad × inboard. Blade-tip arc through the
+    // water = arc_rad × outboard — this is the physically propulsive distance
+    // that transfers momentum to the water (paper eq. 9, R = ½CD ρ A v²).
+    // We surface both: handle travel matches what stroke coaches display;
+    // blade arc shows the actual work-doing distance for a given gearing.
     const INBOARD_M = (boatConfig.inboardCm && boatConfig.inboardCm > 0)
       ? boatConfig.inboardCm / 100
       : (boatConfig.side === "sculling" ? 0.88 : 1.14);
+    const OARLEN_M = (boatConfig.oarLength && boatConfig.oarLength > 0)
+      ? boatConfig.oarLength / 100
+      : (boatConfig.side === "sculling" ? 2.88 : 3.74);
+    // Outboard must be positive — if the user mis-entered oar < inboard we
+    // fall back to a safe default outboard so the chart cards don't NaN.
+    const OUTBOARD_M = (OARLEN_M - INBOARD_M) > 0
+      ? (OARLEN_M - INBOARD_M)
+      : (boatConfig.side === "sculling" ? 2.00 : 2.60);
     for (const s of strokes) {
-      s.strokeLength = s.arcDeg > 0
-        ? Math.round((s.arcDeg * Math.PI / 180) * INBOARD_M * 100) / 100
+      const arcRad = s.arcDeg > 0 ? s.arcDeg * Math.PI / 180 : 0;
+      s.strokeLength = arcRad > 0
+        ? Math.round(arcRad * INBOARD_M * 100) / 100
+        : 0;
+      s.bladeArcM = arcRad > 0
+        ? Math.round(arcRad * OUTBOARD_M * 100) / 100
         : 0;
     }
 
@@ -2527,6 +2548,8 @@ export default function Analyzer() {
       ? Math.round(meanOf(validAngleStrokes.map(s => s.arcDeg)) * 10) / 10 : 0;
     const avgStrokeLength = validAngleStrokes.length > 0
       ? Math.round(meanOf(validAngleStrokes.map(s => s.strokeLength)) * 100) / 100 : 0;
+    const avgBladeArcM = validAngleStrokes.length > 0
+      ? Math.round(meanOf(validAngleStrokes.map(s => s.bladeArcM)) * 100) / 100 : 0;
     const arcCVPct = (() => {
       // Steady strokes only — drills (catch placement, square blades,
       // pause-at-arms-away) deliberately change arc length; lumping them
@@ -2820,7 +2843,7 @@ export default function Analyzer() {
       popupCount, popupEvents, insights,
       phases, deviationGroups,
       drillSegments, totalDrillTime,
-      avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, arcCVPct,
+      avgCatchAngle, avgFinishAngle, avgArcDeg, avgStrokeLength, avgBladeArcM, arcCVPct,
       avgCatchHeightDeg, avgFinishHeightDeg, avgTapDownDeg, avgFeatherDeg, heightCVPct,
       avgDriveSec, avgRecoverySec, driveRecoveryRatio, featherCVPct,
       // Device-truth metrics from NK SpeedCoach (optional — present only when
@@ -2837,8 +2860,9 @@ export default function Analyzer() {
       avgPeakForce: sessionForceMean,
       steadyStrokeCount,
       inboardM: INBOARD_M,
+      outboardM: OUTBOARD_M,
     };
-  }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm, boatConfig.oarSensorMode, boatConfig.oarSensors, boatConfig.seatNumber]);
+  }, [data, boatConfig.side, boatConfig.riggerPosition, boatConfig.inboardCm, boatConfig.oarLength, boatConfig.oarSensorMode, boatConfig.oarSensors, boatConfig.seatNumber]);
 
   const liveChartData   = useMemo(() => data ? downsample(data, MAX_CHART_POINTS) : [], [data]);
   const liveScatterData = useMemo(() => {
@@ -5511,6 +5535,14 @@ export default function Analyzer() {
               label: "Avg Stroke Length",
               value: `${(stats.avgStrokeLength * 100).toFixed(0)} cm`,
               sub: `Handle travel · ${(stats.inboardM * 100).toFixed(0)} cm inboard`,
+              color: "text-primary",
+            },
+            {
+              label: "Blade Arc",
+              value: stats.avgBladeArcM > 0 ? `${(stats.avgBladeArcM * 100).toFixed(0)} cm` : "—",
+              sub: stats.avgBladeArcM > 0
+                ? `Through water · gearing ${(stats.outboardM / Math.max(stats.inboardM, 0.01)).toFixed(2)}×`
+                : "Needs oar arc data",
               color: "text-primary",
             },
             {
