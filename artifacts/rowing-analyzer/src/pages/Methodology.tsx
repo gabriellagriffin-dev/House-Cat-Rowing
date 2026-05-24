@@ -184,8 +184,8 @@ gearing     = outboard_m / inboard_m`}</Block>,
       {
         name: "Arc consistency (rate-normalised CV)",
         units: "% (coefficient of variation of residuals)",
-        what: "How stable the arc is stroke-to-stroke AT THE RATE IT'S BEING ROWED. Raw arc CV punishes rowers for legitimately shortening at higher rates (an 80° arc is normal at 32 spm but a horrendously short stroke at 18 spm), so we fit a linear model arc = a + b·spm across the steady strokes and report the CV of the RESIDUALS — the leftover stroke-to-stroke variability after removing the rate-dependent trend.",
-        inputs: "Steady-state strokes only, paired (arcDeg, instantSpm). Falls back to plain CV when fewer than 5 strokes or the SPM standard deviation is &lt; 0.5 (no rate spread to estimate a slope from).",
+        what: "How stable the arc is stroke-to-stroke AT THE RATE IT'S BEING ROWED. Raw arc CV punishes rowers for legitimately shortening at higher rates (an 80° arc is normal at 32 spm but a horrendously short stroke at 18 spm), so we fit a linear model arc = a + b·spm across the steady strokes and report the CV of the RESIDUALS — the leftover stroke-to-stroke variability after removing the rate-dependent trend. NOTE: arc also legitimately changes with SLIDE LENGTH (arms-only → arms-and-body → ¼ → ½ → ¾ → full slide), and slide length is not measurable from the oar sensor. Drill segments tagged as drills are excluded from the steady set; slide-length progressions inside an otherwise 'rowing' piece are NOT, and will inflate the session-level number — read this metric per-piece when the session mixed slide lengths.",
+        inputs: "Steady-state strokes only, paired (arcDeg, instantSpm). Falls back to plain CV when fewer than 5 strokes or the SPM standard deviation is < 0.5 (no rate spread to estimate a slope from).",
         formula: <Block>{`# 1. Fit linear trend across steady strokes.
 slope, intercept = linearRegression( spmᵢ → arcᵢ )
 
@@ -196,7 +196,7 @@ residualᵢ  = arcᵢ − predictedᵢ
 # 3. CV of residuals, scaled by mean arc.
 residSD = √( Σ residualᵢ² / n )
 CV%     = residSD / mean(arc) × 100`}</Block>,
-        notes: <>&lt; 8% very consistent · 8 – 15% moderate · &gt; 15% variable. Per-piece arc CV uses the same rate-normalised formula but fits its own slope inside each piece, so a rate-step piece is judged on its arc discipline at each rate it actually rowed.</>,
+        notes: <>&lt; 8% very consistent · 8 – 15% moderate · &gt; 15% variable. Per-piece arc CV uses the same rate-normalised formula but fits its own slope inside each piece, so a rate-step piece is judged on its arc discipline at each rate it actually rowed. The rate-trend correction does NOT undo slide-length changes, weather effects (rough water shortens the catch), or fatigue-driven shortening — interpret a high CV in context.</>,
       },
     ],
   },
@@ -410,7 +410,7 @@ pctOff   = (rmse / target) × 100
       {
         name: "Per-piece arc consistency (rate-normalised)",
         units: "% residual CV (or ±° vs target arc if set)",
-        what: "Restricted to strokes inside the piece. Because blade arc legitimately shrinks as stroke rate climbs, we first fit a per-piece line arc ≈ a + b·spm and report the CV of the residuals instead of raw arc CV — so a rate ramp inside the piece doesn't inflate the score. With a Target arc set, the cell switches to RMS-vs-plan in degrees.",
+        what: "Restricted to strokes inside the piece. Because blade arc legitimately shrinks as stroke rate climbs, we first fit a per-piece line arc ≈ a + b·spm and report the CV of the residuals instead of raw arc CV — so a rate ramp inside the piece doesn't inflate the score. With a Target arc set, the cell switches to RMS-vs-plan in degrees. Best read piece-by-piece: a single piece is the largest window where slide length, drill style, and water conditions are usually constant, so the residual CV is genuinely measuring technical scatter rather than session-wide programme changes.",
         inputs: "arcDeg and instantSpm arrays restricted to the piece window. Optional per-piece target arc.",
         formula: <Block>{`# No target → rate-normalised residual CV
 slope, intercept = linReg(spm, arc)
