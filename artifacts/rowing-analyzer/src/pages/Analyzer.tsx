@@ -6,7 +6,7 @@ import {
   Card, CardContent, CardHeader, CardTitle, CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle, Sigma, X, Loader2 } from "lucide-react";
+import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle, X, Loader2 } from "lucide-react";
 import { WorkoutCoachChat } from "@/components/WorkoutCoachChat";
 import { DecimalInput } from "@/components/DecimalInput";
 import { useLocation } from "wouter";
@@ -4819,12 +4819,8 @@ export default function Analyzer() {
               ))}
             </nav>
             <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => setLocation("/methodology")} title="How every metric is calculated">
-              <Sigma className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Methodology</span>
-            </Button>
-            <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-foreground"
-              onClick={() => setLocation("/about")} title="How to use House Cat Rowing">
-              <HelpCircle className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Help</span>
+              onClick={() => setLocation("/about")} title="How to use House Cat Rowing — includes the full metric methodology">
+              <HelpCircle className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Help &amp; Methodology</span>
             </Button>
             {isSignedIn && accountUser && (
               <UserMenu

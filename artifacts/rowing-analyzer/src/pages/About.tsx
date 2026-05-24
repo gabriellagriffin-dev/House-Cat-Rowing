@@ -297,7 +297,7 @@ export default function About() {
             <div>
               <h2 className="text-2xl font-bold text-foreground">Metrics &amp; methodology</h2>
               <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
-                Every number on the dashboard is computed in your browser from the raw accelerometer file — no server-side analysis. Below is every metric, what it means, what data it needs, and the exact math used to compute it. <Button variant="link" className="px-1 h-auto py-0 text-sm" onClick={() => setLocation("/methodology")}>Open in full page →</Button>
+                Every number on the dashboard is computed in your browser from the raw accelerometer file — no server-side analysis. Below is every metric, what it means, what data it needs, and the exact math used to compute it.
               </p>
               <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
                 <span className="px-2 py-1 rounded-md bg-muted">s1 = boat / stroke-coach sensor</span>
