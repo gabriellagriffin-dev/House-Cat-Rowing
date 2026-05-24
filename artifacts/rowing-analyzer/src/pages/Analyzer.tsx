@@ -8,6 +8,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { UploadCloud, FileDown, Activity, RotateCcw, Moon, Sun, TrendingUp, TrendingDown, Minus, CheckCircle, AlertTriangle, Info, Cloud, CloudCheck, Lock, Globe, Users, HeartPulse, MapPin, Gauge, Watch, Paperclip, HelpCircle, Sigma, X, Loader2 } from "lucide-react";
 import { WorkoutCoachChat } from "@/components/WorkoutCoachChat";
+import { DecimalInput } from "@/components/DecimalInput";
 import { useLocation } from "wouter";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -3534,23 +3535,21 @@ export default function Analyzer() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">Oar length (cm)</label>
-              <input
-                type="number"
-                min={150} max={500} step={0.5}
+              <DecimalInput
+                min={150} max={500}
                 placeholder={boatConfig.side === "sculling" ? "e.g. 288" : "e.g. 374"}
-                value={boatConfig.oarLength ?? ""}
-                onChange={e => setBoatConfig(prev => ({ ...prev, oarLength: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                value={boatConfig.oarLength}
+                onChange={v => setBoatConfig(prev => ({ ...prev, oarLength: v }))}
                 className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
               />
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">Inboard (cm)</label>
-              <input
-                type="number"
-                min={50} max={150} step={0.5}
+              <DecimalInput
+                min={50} max={150}
                 placeholder={boatConfig.side === "sculling" ? "default 88" : "default 114"}
-                value={boatConfig.inboardCm ?? ""}
-                onChange={e => setBoatConfig(prev => ({ ...prev, inboardCm: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                value={boatConfig.inboardCm}
+                onChange={v => setBoatConfig(prev => ({ ...prev, inboardCm: v }))}
                 className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
               />
               <p className="text-[10px] text-muted-foreground">Button-to-handle-end · drives Avg Stroke Length</p>
@@ -3559,12 +3558,11 @@ export default function Analyzer() {
               <label className="text-xs text-muted-foreground">
                 {boatConfig.side === "sculling" ? "Span (cm)" : "Spread (cm)"}
               </label>
-              <input
-                type="number"
-                min={40} max={200} step={0.5}
+              <DecimalInput
+                min={40} max={200}
                 placeholder={boatConfig.side === "sculling" ? "e.g. 159" : "e.g. 85"}
-                value={boatConfig.spanCm ?? ""}
-                onChange={e => setBoatConfig(prev => ({ ...prev, spanCm: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                value={boatConfig.spanCm}
+                onChange={v => setBoatConfig(prev => ({ ...prev, spanCm: v }))}
                 className="w-full text-sm border border-border rounded-lg px-3 py-1.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
               />
               <p className="text-[10px] text-muted-foreground">
@@ -3602,12 +3600,11 @@ export default function Analyzer() {
             <div className="flex items-center gap-2">
               <label className="text-xs text-muted-foreground whitespace-nowrap">Boat weight</label>
               <div className="relative">
-                <input
-                  type="number"
+                <DecimalInput
                   min={0}
                   placeholder="e.g. 14"
-                  value={boatConfig.boatWeight ?? ""}
-                  onChange={e => setBoatConfig(prev => ({ ...prev, boatWeight: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                  value={boatConfig.boatWeight}
+                  onChange={v => setBoatConfig(prev => ({ ...prev, boatWeight: v }))}
                   className="w-24 text-sm border border-border rounded-lg px-3 py-1.5 pr-8 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                 />
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">{boatConfig.weightUnit}</span>
@@ -3618,12 +3615,11 @@ export default function Analyzer() {
                 {activeBCInfo.seats > 1 ? "Crew weight" : "Rower weight"}
               </label>
               <div className="relative">
-                <input
-                  type="number"
+                <DecimalInput
                   min={0}
                   placeholder="e.g. 80"
-                  value={boatConfig.rowerWeight ?? ""}
-                  onChange={e => setBoatConfig(prev => ({ ...prev, rowerWeight: e.target.value === "" ? undefined : Number(e.target.value) }))}
+                  value={boatConfig.rowerWeight}
+                  onChange={v => setBoatConfig(prev => ({ ...prev, rowerWeight: v }))}
                   className="w-24 text-sm border border-border rounded-lg px-3 py-1.5 pr-8 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                 />
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground pointer-events-none">{boatConfig.weightUnit}</span>
