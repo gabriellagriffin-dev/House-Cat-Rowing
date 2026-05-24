@@ -92,21 +92,60 @@ ratio (R:D)  = recoverySec / driveSec`}</Block>,
       {
         name: "Catch & finish angles",
         units: "degrees",
-        what: "Catch = oar angle at the start of the drive (blade entry). Finish = oar angle at the end of the drive (blade exit). Derived from the rotation of gravity in the oar sensor's horizontal plane as the oar swings (no gyro needed). For bow-rigger boats the signs are flipped.",
-        inputs: "Two horizontal axes of the oar accelerometer (the two non-vertical ones — vertical is the axis whose mean is closest to ±g), each low-pass filtered with a ~1.5 s rolling mean.",
-        formula: <Block>{`# 1. Identify the vertical axis as the one whose mean
-#    is closest to ±g (the gravity-aligned axis); the
-#    other two are the horizontals A and B.
+        what: "Catch = oar angle at the start of the drive (blade entry, oar furthest toward the bow). Finish = oar angle at the end of the drive (blade exit, oar furthest toward the stern). Derived from the rotation of gravity in the oar sensor's horizontal plane as the oar swings (no gyro needed). For bow-rigger boats the signs are flipped.",
+        inputs: "Two horizontal axes of the oar accelerometer (the two non-vertical ones — vertical is PINNED to the sensor Y channel per the documented mounting convention; auto-detection still runs but only as a console warning when the data disagrees). Each horizontal is low-pass filtered with a ~1.5 s rolling mean (long window: the swing-angle signal lives on the seconds timescale).",
+        formula: <Block>{`# 1. Vertical axis is pinned to sensor Y (s2y) per the
+#    documented mounting convention. The other two channels
+#    (X and Z) are the horizontals A and B used here. An
+#    auto-detect heuristic (mean closest to ±g) runs in
+#    parallel and emits a console warning if it disagrees —
+#    typically meaning the sensor was rotated on the oar —
+#    but does NOT override the pinned axis.
 # 2. Low-pass each horizontal over ~1.5 s.
-rawAngle[i] = atan2( lpA[i], lpB[i] ) × 180/π
-# 3. Centre & unwrap so session mean = 0, no ±180° jumps.
-# 4. For each stroke window, locate the swing-angle
-#    local MIN (catch) and local MAX (finish).
-rawCatch    = swing-angle min in stroke window
-rawFinish   = swing-angle max in stroke window
+swing[i]    = atan2( lpA[i], lpB[i] ) × 180/π   # centred & unwrapped
+
+# 3. Walk-OUTWARD reversal detector (replaces global min/max).
+#    Start at the boat-sensor catch-peak sample inside the
+#    stroke and walk OUTWARD along swing[] in both directions,
+#    tracking the running extremum as we go:
+#
+#      catch  ← walk LEFT,  keep updating catchIdx whenever
+#               swing[i] < swing[catchIdx] − 0.5°
+#               (new lower minimum); STOP as soon as
+#               swing[i] > swing[catchIdx] + 0.5°
+#               (signal turned back upward beyond the noise
+#               band — we've passed the catch reversal).
+#
+#      finish → walk RIGHT, keep updating finishIdx whenever
+#               swing[i] > swing[finishIdx] + 0.5°
+#               (new higher maximum); STOP as soon as
+#               swing[i] < swing[finishIdx] − 0.5°.
+#
+#    REVERSAL_EPS_DEG = 0.5° is a noise gate: real handle
+#    reversals swing tens of degrees, but the lp'd trace has
+#    sub-degree wobble that would otherwise trigger a false
+#    stop on the first sample. Each walk is hard-capped at
+#    mid-recovery on its side (leftLimit = halfway back into
+#    the previous recovery, rightLimit = halfway into the
+#    next) so a flat or noisy trace can never leak into the
+#    neighbouring stroke.
+#
+# 4. Bounded ±0.7 s fallback. If a walk never moved off the
+#    boat peak (the peak sat exactly on the reversal, common
+#    with front- or back-loaded power profiles), we widen to
+#    a ±0.7 s window around the boat peak and take the local
+#    swing min (for catch) or max (for finish) inside that
+#    window. Strokes where even the fallback can't separate
+#    catch from finish are dropped.
+rawCatch    = swing[catchIdx]    # end of the backward walk
+rawFinish   = swing[finishIdx]   # end of the forward  walk
 catchAngle  = isBowRigger ? -rawFinish : rawCatch
 finishAngle = isBowRigger ? -rawCatch  : rawFinish`}</Block>,
-        notes: <>When a NK oarlock CSV is attached, the device-reported catch angle overrides the accelerometer-derived value (NK measures it directly).</>,
+        notes: (
+          <>
+            The walk-outward detector replaces the older "global swing-angle min &amp; max inside the stroke window" approach, which was prone to two failure modes: (a) on a flat or noisy stroke, the global min could land in the previous stroke's recovery (giving a phantom 100°+ arc); and (b) on a stroke where the swing curve barely turns over near the catch, the global min could fire mid-drive (collapsing the arc). Walking outward from the boat-sensor catch peak anchors the search to the moment the boat actually got hit, so the catch/finish samples are always on the correct side of the drive. When a NK oarlock CSV is attached, the device-reported catch angle overrides the accelerometer-derived value (NK measures it directly).
+          </>
+        ),
       },
       {
         name: "Arc",
@@ -171,14 +210,25 @@ CV%     = residSD / mean(arc) × 100`}</Block>,
         name: "Catch / finish pitch",
         units: "degrees",
         what: "Handle tilt away from level at blade entry / exit. When the handle tips, the gravity projection on the oar's vertical axis shrinks — we invert that ratio to recover the pitch angle.",
-        inputs: "Low-passed absolute value of the oar's vertical (gravity-aligned) axis, sampled at the catch and finish indices, plus a per-session baseline.",
+        inputs: "Short-window low-passed absolute value of the oar's vertical (gravity-aligned, sensor Y) axis, sampled at the catch and finish indices, plus a per-session baseline.",
         formula: <Block>{`# Baseline: 90th percentile of |vertical| over the session
 # (the value the sensor reports when the oar is level).
 # Fallback to g when the 90th pct is degenerately small.
 baselineV   = max( percentile(|vertical|, 90), g )
-pitch(idx)  = acos( clamp(|vertical[idx]| / baselineV, 0, 1) ) × 180/π
+
+# Vertical-axis low-pass: short window ≈ 0.12 s
+# (lpFast = max(3, round(sampleRate × 0.12))).
+# This is DELIBERATELY shorter than the 1.5 s rolling mean
+# used for the horizontal swing-angle channels — see notes.
+vFast[i]    = movingAverage( |verticalY|, lpFast )
+pitch(idx)  = acos( clamp(vFast[idx] / baselineV, 0, 1) ) × 180/π
 catchPitch  = pitch(catchIdx)
 finishPitch = pitch(finishIdx)`}</Block>,
+        notes: (
+          <>
+            <strong>Why a separate ~0.12 s low-pass?</strong> A stroke cycle is only 2 – 3 s, and the squared-drive / feathered-recovery transition happens in well under a second. The 1.5 s <Code>lp</Code> used for the swing-angle horizontals smears the squared-drive samples together with the feathered-recovery samples, collapsing what is physically a ~90° rotation down to ~15 – 20° on the dashboard. A short ~0.12 s window <Code>lpFast</Code> on the vertical axis preserves the real per-stroke pitch swing while still rejecting accelerometer noise.
+          </>
+        ),
       },
       {
         name: "Tap-down (height change)",
@@ -202,10 +252,21 @@ avgTapDownTimeS = mean(tapDownTimeS) over ≥ 3 measurable strokes`}</Block>,
       {
         name: "Feather angle",
         units: "degrees (0 = square, 90 = full feather)",
-        what: "Rotation of the blade about the handle axis during the recovery. Computed from the ratio of recovery-phase magnitude to drive-phase magnitude on the same axis (squared blade = same magnitude, feathered = smaller projection).",
-        inputs: "Oar sensor magnitudes during the drive (|v|drive) and recovery (|v|recovery).",
-        formula: <Block>{`ratio    = |v|_recovery / |v|_drive   (clamped to [0, 1])
-feather  = acos(ratio) × 180/π`}</Block>,
+        what: "Rotation of the blade about the handle axis during the recovery. The squared blade points its vertical axis straight up against gravity; once feathered, that axis tips ~90° and its projection on the gravity direction collapses. The ratio of the recovery-phase vertical magnitude to the drive-phase vertical magnitude is therefore a direct trig measure of the feather angle.",
+        inputs: "Short-window low-passed (lpFast ≈ 0.12 s) oar-sensor vertical-axis magnitude during the drive (|v|drive) and the recovery (|v|recovery), per stroke.",
+        formula: <Block>{`# Same lpFast trace as Catch / finish pitch.
+# Sample at the MIDPOINT of each phase — the moment the
+# blade is most reliably squared (mid-drive) and most
+# reliably feathered (mid-recovery). Edge samples near
+# catch/finish are contaminated by the rotation itself.
+driveMidIdx  = floor( (catchIdx  + finishIdx)    / 2 )
+recMidIdx    = floor( (finishIdx + nextCatchIdx) / 2 )
+|v|_drive    = | vFast[driveMidIdx] |     # squared
+|v|_recovery = | vFast[recMidIdx]   |     # feathered
+ratio        = clamp( |v|_recovery / |v|_drive, 0, 1 )
+feather      = acos(ratio) × 180/π
+# Skipped (sentinel -1) when |v|_drive ≤ 1.0 — the
+# sensor wasn't broadcasting a real squared signal.`}</Block>,
         notes: (
           <>
             Strokes where the oar wasn't measured get a <Code>-1</Code> sentinel so they're filtered out of the session average instead of being treated as a real 0° reading.
