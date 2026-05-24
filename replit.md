@@ -22,8 +22,9 @@ A rowing performance analysis app (formerly "Rowing Analyzer") where users uploa
 
 ## Where things live
 
-- `artifacts/rowing-analyzer/src/pages/Analyzer.tsx` — main 2500-line analyzer component (all browser-side analysis)
+- `artifacts/rowing-analyzer/src/pages/Analyzer.tsx` — main analyzer component (all browser-side analysis); `synthesizeFullFromLegacy()` rebuilds a full-dashboard snapshot from the slim legacy `series+scalars` so pre-snapshot past workouts still render the SAME dashboard (raw-waveform-only cards show "—")
 - `artifacts/rowing-analyzer/src/pages/Landing.tsx` — public landing page
+- `artifacts/rowing-analyzer/src/pages/Methodology.tsx` — `/methodology` route: full glossary of every dashboard metric with the exact math (formulas kept in sync with Analyzer.tsx)
 - `artifacts/rowing-analyzer/src/components/UserMenu.tsx` — user profile dropdown
 - `artifacts/rowing-analyzer/src/components/TeamPanel.tsx` — team create/join/view UI
 - `artifacts/rowing-analyzer/src/components/CoachPanel.tsx` — head-coach-only tab listing members of owned teams with their public profiles + shared-workout summary

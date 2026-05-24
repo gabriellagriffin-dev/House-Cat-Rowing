@@ -1051,22 +1051,28 @@ function synthesizeFullFromLegacy(
     };
   });
 
-  // Simple SPM bucket histogram for the "stroke-rate distribution" card.
-  const spmDistribution: Array<{ bucket: string; count: number }> = (() => {
-    if (series.spm.length === 0) return [];
-    const buckets: Record<string, number> = {};
-    const edges = [16, 18, 20, 22, 24, 26, 28, 30, 32, 34];
-    for (const p of series.spm) {
-      const v = p.instantSpm;
-      let label = `<${edges[0]}`;
-      for (let i = 0; i < edges.length - 1; i++) {
-        if (v >= edges[i] && v < edges[i + 1]) { label = `${edges[i]}-${edges[i + 1]}`; break; }
-      }
-      if (v >= edges[edges.length - 1]) label = `≥${edges[edges.length - 1]}`;
-      buckets[label] = (buckets[label] ?? 0) + 1;
-    }
-    return Object.entries(buckets).map(([bucket, count]) => ({ bucket, count }));
-  })();
+  // SPM band histogram — MUST match the live `spmDistribution` contract
+  // (band/count/pct/isTarget) so the Stroke Rate Distribution chart's
+  // dataKey="band" axis and tooltip pct labels render correctly.
+  const SPM_BANDS = [
+    { band: "< 16",  min: 0,  max: 16 },
+    { band: "16–18", min: 16, max: 18 },
+    { band: "18–20", min: 18, max: 20 },
+    { band: "20–22", min: 20, max: 22 },
+    { band: "22–24", min: 22, max: 24 },
+    { band: "24–26", min: 24, max: 26 },
+    { band: "> 26",  min: 26, max: 999 },
+  ];
+  const spmVals = series.spm.map(p => p.instantSpm).filter(v => v > 0 && v < 60);
+  const spmDistribution = SPM_BANDS.map(b => {
+    const count = spmVals.filter(v => v >= b.min && v < b.max).length;
+    return {
+      band: b.band,
+      count,
+      pct: spmVals.length > 0 ? Math.round((count / spmVals.length) * 100) : 0,
+      isTarget: b.band === "18–20" || b.band === "20–22",
+    };
+  });
   const bucketSpm = series.spm.map(p => ({ time: p.time, spm: p.instantSpm }));
 
   const inboardM = boatConfig?.inboardCm ? boatConfig.inboardCm / 100 : 0.88;

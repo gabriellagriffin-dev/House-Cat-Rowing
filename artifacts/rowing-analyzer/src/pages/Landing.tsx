@@ -15,6 +15,7 @@ export default function Landing() {
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => setLocation("/about")}>How it works</Button>
+            <Button variant="ghost" size="sm" onClick={() => setLocation("/methodology")}>Methodology</Button>
             <Button variant="ghost" size="sm" onClick={() => setLocation("/sign-in")}>Sign in</Button>
             <Button size="sm" onClick={() => setLocation("/sign-up")}>Get started</Button>
           </div>

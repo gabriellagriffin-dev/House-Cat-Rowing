@@ -1,0 +1,506 @@
+import { useLocation } from "wouter";
+import {
+  Activity, Gauge, Scale, Anchor, Waves, Sparkles, Clock,
+  TrendingDown, Repeat, ArrowRight, Sigma,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+
+type Metric = {
+  name: string;
+  units?: string;
+  what: string;
+  inputs: string;
+  formula: React.ReactNode;
+  notes?: React.ReactNode;
+};
+
+type Section = {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  blurb: string;
+  metrics: Metric[];
+};
+
+const Code = ({ children }: { children: React.ReactNode }) => (
+  <code className="px-1.5 py-0.5 rounded bg-muted text-foreground text-[0.85em] font-mono">{children}</code>
+);
+const Block = ({ children }: { children: React.ReactNode }) => (
+  <pre className="mt-2 mb-1 p-3 rounded-md bg-muted text-foreground text-xs leading-relaxed font-mono overflow-x-auto whitespace-pre-wrap">{children}</pre>
+);
+
+const SECTIONS: Section[] = [
+  {
+    icon: Activity,
+    title: "Stroke detection & timing",
+    blurb:
+      "Every metric below is computed per stroke. Strokes are detected as peaks in the boat sensor magnitude (s1mag) above an adaptive threshold, with a minimum gap to avoid double-counting.",
+    metrics: [
+      {
+        name: "Sensor magnitude",
+        units: "m/s²",
+        what: "Per-sample scalar magnitude of each 3-axis accelerometer reading. The boat sensor is referred to as s1, the oar sensor as s2.",
+        inputs: "Raw x, y, z from each device, sampled at the file's native rate.",
+        formula: <Block>{`s1mag = √(x₁² + y₁² + z₁²)
+s2mag = √(x₂² + y₂² + z₂²)`}</Block>,
+        notes: <>The instantaneous sample rate is recovered as <Code>samples / duration</Code> and used to size every windowed calculation below.</>,
+      },
+      {
+        name: "Stroke detection",
+        what: "A stroke is registered at each local maximum of the smoothed boat magnitude that exceeds a mean+stdev threshold, is at least 1.5 s after the previous detected stroke, and is NOT inside a rest segment.",
+        inputs: "Smoothed s1mag (s1magAvg, rolling-mean filtered), session mean & standard deviation, 1.5 s minimum gap, rest segment list.",
+        formula: <Block>{`mean       = avg(s1magAvg)
+stdev      = sqrt( Σ (s1magAvg - mean)² / n )
+strokeThr  = mean + 1.2 × stdev
+stroke     ⇔ s1magAvg[i] > strokeThr
+             AND s1magAvg[i] > s1magAvg[i-1]
+             AND s1magAvg[i] > s1magAvg[i+1]
+             AND time[i] - lastStrokeTime > 1.5 s
+             AND NOT inRest(time[i])`}</Block>,
+        notes: (
+          <>
+            The mean+stdev threshold adapts to the session's overall intensity — a hard piece and a steady-state row each set their own bar.
+            When a Garmin <Code>.fit</Code> file is attached, the accelerometer SPM and the watch-reported SPM are averaged for the final headline rate.
+          </>
+        ),
+      },
+      {
+        name: "Instant SPM (per stroke)",
+        units: "strokes / minute",
+        what: "How fast the rower would be going if they held the cadence between this stroke and the previous one for a full minute.",
+        inputs: "Time of this stroke, time of the previous stroke.",
+        formula: <Block>instantSpm = 60 / (time[i] - time[i-1])</Block>,
+      },
+      {
+        name: "Drive / recovery times",
+        units: "seconds",
+        what: "Drive = catch → finish. Recovery = finish → next catch. Catch and finish indices are derived from the oar-angle zero-crossings inside each stroke.",
+        inputs: "Stroke catch index, finish index, next stroke's catch index, sample times.",
+        formula: <Block>{`driveSec     = time[finishIdx] - time[catchIdx]
+recoverySec  = time[nextCatchIdx] - time[finishIdx]
+ratio (R:D)  = recoverySec / driveSec`}</Block>,
+        notes: <>The target is roughly 2:1 (recovery twice as long as drive). Below 1.5 = rushing the slide, above 2.8 = drifting through the recovery.</>,
+      },
+    ],
+  },
+  {
+    icon: Anchor,
+    title: "Oar angle, arc & stroke length",
+    blurb:
+      "Catch and finish angles come from integrating the oar sensor's lateral acceleration through the drive. Stroke length is then a pure geometry conversion from arc to handle travel.",
+    metrics: [
+      {
+        name: "Catch & finish angles",
+        units: "degrees",
+        what: "Catch = oar angle at the start of the drive (blade entry). Finish = oar angle at the end of the drive (blade exit). Derived from the rotation of gravity in the oar sensor's horizontal plane as the oar swings (no gyro needed). For bow-rigger boats the signs are flipped.",
+        inputs: "Two horizontal axes of the oar accelerometer (the two non-vertical ones — vertical is the axis whose mean is closest to ±g), each low-pass filtered with a ~1.5 s rolling mean.",
+        formula: <Block>{`# 1. Identify the vertical axis as the one whose mean
+#    is closest to ±g (the gravity-aligned axis); the
+#    other two are the horizontals A and B.
+# 2. Low-pass each horizontal over ~1.5 s.
+rawAngle[i] = atan2( lpA[i], lpB[i] ) × 180/π
+# 3. Centre & unwrap so session mean = 0, no ±180° jumps.
+# 4. For each stroke window, locate the swing-angle
+#    local MIN (catch) and local MAX (finish).
+rawCatch    = swing-angle min in stroke window
+rawFinish   = swing-angle max in stroke window
+catchAngle  = isBowRigger ? -rawFinish : rawCatch
+finishAngle = isBowRigger ? -rawCatch  : rawFinish`}</Block>,
+        notes: <>When a NK oarlock CSV is attached, the device-reported catch angle overrides the accelerometer-derived value (NK measures it directly).</>,
+      },
+      {
+        name: "Arc",
+        units: "degrees",
+        what: "Total angular sweep of the oar between catch and finish.",
+        inputs: "Catch angle, finish angle.",
+        formula: <Block>arcDeg = |finishAngle − catchAngle|</Block>,
+      },
+      {
+        name: "Stroke length",
+        units: "metres",
+        what: "Linear distance the handle travels during the drive. A pure geometric conversion from arc.",
+        inputs: "Arc (radians), inboard length (m) from boat config — defaults: 0.88 m sculling, 1.14 m sweep.",
+        formula: <Block>{`strokeLength_m = arcRadians × inboard_m
+              = (arcDeg × π / 180) × inboard_m`}</Block>,
+      },
+      {
+        name: "Arc consistency (CV)",
+        units: "% (coefficient of variation)",
+        what: "How stable the arc is stroke-to-stroke. Lower = more repeatable.",
+        inputs: "Arc series across all strokes with arc &gt; 0.",
+        formula: <Block>{`mean = (Σ arcᵢ) / n
+sd   = √(Σ (arcᵢ - mean)² / n)
+CV%  = (sd / mean) × 100`}</Block>,
+        notes: <>&lt; 8% very consistent · 8 – 15% moderate · &gt; 15% variable.</>,
+      },
+    ],
+  },
+  {
+    icon: Waves,
+    title: "Oar handle pitch & feather",
+    blurb:
+      "There is no gyro on the oar — these are accelerometer-derived proxies for handle tilt, not absolute heights. The whole section is gated on the oar sensor actually being live; when it isn't, every card shows '—' instead of fabricated readings.",
+    metrics: [
+      {
+        name: "Catch / finish pitch",
+        units: "degrees",
+        what: "Handle tilt away from level at blade entry / exit. When the handle tips, the gravity projection on the oar's vertical axis shrinks — we invert that ratio to recover the pitch angle.",
+        inputs: "Low-passed absolute value of the oar's vertical (gravity-aligned) axis, sampled at the catch and finish indices, plus a per-session baseline.",
+        formula: <Block>{`# Baseline: 90th percentile of |vertical| over the session
+# (the value the sensor reports when the oar is level).
+# Fallback to g when the 90th pct is degenerately small.
+baselineV   = max( percentile(|vertical|, 90), g )
+pitch(idx)  = acos( clamp(|vertical[idx]| / baselineV, 0, 1) ) × 180/π
+catchPitch  = pitch(catchIdx)
+finishPitch = pitch(finishIdx)`}</Block>,
+      },
+      {
+        name: "Tap-down",
+        units: "degrees",
+        what: "How much additional downward pitch the handle takes in the 0.35 s right after the finish — the wrist 'tap' that extracts the blade cleanly.",
+        inputs: "Pitch trace from finishIdx to finishIdx + 0.35 s.",
+        formula: <Block>tapDownDeg = max(0, maxPitchInWindow − finishPitch)</Block>,
+        notes: <>&gt; 4° crisp extraction · 1.5 – 4° moderate · &lt; 1.5° soft / no tap.</>,
+      },
+      {
+        name: "Feather angle",
+        units: "degrees (0 = square, 90 = full feather)",
+        what: "Rotation of the blade about the handle axis during the recovery. Computed from the ratio of recovery-phase magnitude to drive-phase magnitude on the same axis (squared blade = same magnitude, feathered = smaller projection).",
+        inputs: "Oar sensor magnitudes during the drive (|v|drive) and recovery (|v|recovery).",
+        formula: <Block>{`ratio    = |v|_recovery / |v|_drive   (clamped to [0, 1])
+feather  = acos(ratio) × 180/π`}</Block>,
+        notes: (
+          <>
+            Strokes where the oar wasn't measured get a <Code>-1</Code> sentinel so they're filtered out of the session average instead of being treated as a real 0° reading.
+            The whole section is suppressed when <Code>std(s2mag) ≤ 0.5</Code> — that means the oar sensor wasn't broadcasting motion.
+          </>
+        ),
+      },
+      {
+        name: "Pitch & feather consistency",
+        units: "% CV",
+        what: "Same coefficient-of-variation formula as arc consistency, applied to per-stroke pitch and feather values respectively.",
+        inputs: "All strokes with a valid (non-sentinel) reading.",
+        formula: <Block>{`CV% = (sd / mean) × 100`}</Block>,
+      },
+    ],
+  },
+  {
+    icon: Scale,
+    title: "Symmetry (port / starboard)",
+    blurb:
+      "Symmetry compares the rower's two halves of the boat — for sculling it's the two hands, for sweep it's the in-boat balance. 100% = perfect balance, lower = one side is doing more work or is out of phase.",
+    metrics: [
+      {
+        name: "Per-stroke symmetry",
+        units: "ratio 0 – 1 (displayed × 100)",
+        what: "Ratio of the smaller channel magnitude to the larger channel magnitude at the detected stroke peak sample. 1.0 = perfectly balanced reading on that sample; lower = one channel dominates.",
+        inputs: "s1mag (boat / one side) and s2mag (oar / other side) sampled at the stroke peak index.",
+        formula: <Block>{`s1p = s1mag[strokePeakIdx]
+s2p = s2mag[strokePeakIdx]
+symmetry = max(s1p, s2p) === 0
+           ? 1
+           : min(s1p, s2p) / max(s1p, s2p)`}</Block>,
+        notes: <>Sampled at the peak sample (not integrated across the drive) so a single fat spike on one channel pulls the ratio down sharply.</>,
+      },
+      {
+        name: "Session symmetry score",
+        units: "%",
+        what: "Headline number — the simple mean of per-stroke symmetry across the full active set (drills included, because the rower wants the honest session average).",
+        inputs: "All strokes' symmetry values.",
+        formula: <Block>symmetryScore = (Σ symmetryᵢ) / n × 100</Block>,
+        notes: <>≥ 90% green · 70 – 90% amber · &lt; 70% red.</>,
+      },
+      {
+        name: "Symmetry trend",
+        units: "percentage points",
+        what: "Linear regression of symmetry over time, reported as the change from start to end.",
+        inputs: "Time vs symmetry, all strokes.",
+        formula: <Block>{`(slope, intercept) = linReg(time, symmetry × 100)
+trend = (intercept + slope × tEnd) − (intercept + slope × tStart)`}</Block>,
+      },
+    ],
+  },
+  {
+    icon: Gauge,
+    title: "Rate & force consistency (CV)",
+    blurb:
+      "Consistency metrics are computed over the STEADY-STATE subset only — strokes outside rest/drill windows whose SPM is within ±2.5 spm of the local rolling median. This isolates 'is the rower holding a steady stroke?' from 'is the rower deliberately changing what they're doing?'.",
+    metrics: [
+      {
+        name: "SPM CV (rate consistency)",
+        units: "% CV",
+        what: "Stroke-rate variability across the steady set.",
+        inputs: "instantSpm of every steady-state stroke (filtered to 0 &lt; SPM &lt; 60 to drop edge artifacts).",
+        formula: <Block>{`mean = (Σ spmᵢ) / n
+sd   = √(Σ (spmᵢ - mean)² / n)
+spmCV = (sd / mean) × 100`}</Block>,
+        notes: <>&lt; 8% excellent · 8 – 15% moderate · &gt; 15% high variability.</>,
+      },
+      {
+        name: "Force CV (power consistency)",
+        units: "% CV",
+        what: "Drive-strength variability stroke-to-stroke across the steady set.",
+        inputs: "peakForce of every steady-state stroke.",
+        formula: <Block>{`forceCV = (sd_force / mean_force) × 100`}</Block>,
+        notes: <>&lt; 15% consistent · 15 – 28% moderate · &gt; 28% high variability.</>,
+      },
+      {
+        name: "Steady %",
+        units: "%",
+        what: "Share of active strokes that qualified as steady.",
+        inputs: "Steady stroke count, total active stroke count.",
+        formula: <Block>steadyPct = steadyStrokeCount / activeStrokeCount × 100</Block>,
+      },
+    ],
+  },
+  {
+    icon: TrendingDown,
+    title: "Fatigue & force trend",
+    blurb:
+      "A linear regression of peak force over the whole session tells us whether the rower is fading, holding, or building.",
+    metrics: [
+      {
+        name: "Force trend",
+        units: "% change start → end",
+        what: "Percentage change in modelled peak force from the first stroke's time to the last stroke's time.",
+        inputs: "Time vs peakForce for every detected stroke.",
+        formula: <Block>{`(slope, intercept) = linReg(time, peakForce)
+forceAtStart = intercept + slope × tFirst
+forceAtEnd   = intercept + slope × tLast
+forceTrendPct = (forceAtEnd − forceAtStart) / forceAtStart × 100`}</Block>,
+        notes: <>≤ −15% clear fatigue · &lt; 0% mild · |trend| &lt; 5% stable · &gt; 5% building / warm-up progression.</>,
+      },
+      {
+        name: "Peak force (per stroke)",
+        units: "normalised units (smoothed boat magnitude)",
+        what: "Smoothed boat-sensor magnitude at the stroke peak. The boat sensor's surge at the catch is a direct relative proxy for how hard the rower drove the boat that stroke.",
+        inputs: "s1magAvg (boat magnitude after the rolling-mean smoothing) at the detected stroke peak.",
+        formula: <Block>peakForce = s1magAvg[strokePeakIdx]</Block>,
+        notes: <>Using s1magAvg (boat surge) rather than s2mag (oar handle) means peakForce is available even when the oar sensor wasn't connected.</>,
+      },
+    ],
+  },
+  {
+    icon: Sigma,
+    title: "Rower-boat sync, catch impact & recovery smoothness",
+    blurb:
+      "These three numbers treat the boat sensor as our inertial reference (the 'ground') and describe how well the rower moves WITH the boat instead of disturbing its motion.",
+    metrics: [
+      {
+        name: "Rower-boat sync",
+        units: "Pearson r (−1 … 1)",
+        what: "Correlation between handle force (s2mag) and boat surge (s1mag) over each stroke cycle. High = the boat and the rower rise and fall together; low = they're out of phase.",
+        inputs: "s1mag and s2mag samples from catchIdx → next catchIdx.",
+        formula: <Block>{`mean1 = avg(s1mag), mean2 = avg(s2mag)
+num   = Σ (s1mag - mean1)(s2mag - mean2)
+den   = √( Σ(s1mag - mean1)² × Σ(s2mag - mean2)² )
+r     = num / den          (clamped to [-1, 1])
+avgBoatSyncR = mean of per-stroke r (NaN strokes excluded)`}</Block>,
+        notes: <>≥ 0.7 in sync · 0.4 – 0.7 partial · &lt; 0.4 out of sync. Only valid when the oar sensor was live AND at least 3 strokes have a finite r.</>,
+      },
+      {
+        name: "Catch impact",
+        units: "m/s² above baseline",
+        what: "How hard the boat is 'checked' at the catch — the peak boat-sensor magnitude around the catch minus a stable recovery-glide baseline. Lower = the rower placed the catch cleanly.",
+        inputs: "s1mag in ±0.2 s around the catch, and the median s1mag over the previous recovery (with 2 samples trimmed at each end).",
+        formula: <Block>{`catchPeak = max( s1mag[k] )  for catchIdx ± 0.2 s
+baseline  = median( s1mag during previous recovery, trimmed )
+catchImpact = max(0, catchPeak - baseline)`}</Block>,
+        notes: <>Using the median (not a single midpoint sample) keeps a stray spike from biasing the baseline.</>,
+      },
+      {
+        name: "Recovery smoothness",
+        units: "% CV of boat magnitude",
+        what: "Coefficient of variation of s1mag during the recovery — lower = the boat glides smoothly, higher = the rower is bouncing or rushing.",
+        inputs: "s1mag from finishIdx → next catchIdx.",
+        formula: <Block>{`mean = avg(s1mag)
+sd   = √( Σ (s1mag - mean)² / n )
+recoveryCV = (sd / mean) × 100`}</Block>,
+        notes: <>The metric is only emitted when the recovery baseline mean is &gt; 0.1 — otherwise the sensor was effectively dead and the ratio would explode.</>,
+      },
+    ],
+  },
+  {
+    icon: Clock,
+    title: "Rest & drill detection",
+    blurb:
+      "Per user preference, rest is decided from the BOAT sensor (stroke coach) only — never an average across boat + oar. A long rest period must never drag the boat-sensor threshold down.",
+    metrics: [
+      {
+        name: "Activity reference level",
+        what: "A stable 'what does this session feel like at normal effort?' level used to scale rest and drill thresholds.",
+        inputs: "Full-session s1mag.",
+        formula: <Block>sessionRef = percentile( s1mag, 70 )</Block>,
+        notes: <>The 70th percentile (not the mean) avoids sessions with long rest segments biasing the reference downward.</>,
+      },
+      {
+        name: "Rest segment",
+        units: "seconds",
+        what: "A contiguous window where the local boat-sensor magnitude is below the rest threshold for at least 5 s.",
+        inputs: "Rolling-window local s1mag, rest factor of the session reference, 5 s minimum duration.",
+        formula: <Block>{`localBoat[i] = mean( s1mag in ±1.5 s around sample i )
+restThr      = sessionRef × REST_FACTOR
+restSegment  ⇔ localBoat[i] < restThr   for ≥ 5 s continuously`}</Block>,
+        notes: <>The oar sensor may AUGMENT the union when its feather/tap-down cycle is missing on consecutive strokes, but it never replaces or dilutes the boat-sensor decision.</>,
+      },
+      {
+        name: "Drill segment",
+        what: "Same rolling window, but with a higher threshold — the rower is moving, just not at race effort.",
+        inputs: "Same as rest, but with a drill factor above the rest factor.",
+        formula: <Block>{`drillSegment ⇔ restThr ≤ localBoat[i] < drillThr`}</Block>,
+      },
+      {
+        name: "Active / rest / drill totals",
+        units: "seconds",
+        what: "Headline time breakdown.",
+        inputs: "Sum of segment durations.",
+        formula: <Block>{`totalRestTime  = Σ (rest.end - rest.start)
+totalDrillTime = Σ (drill.end - drill.start)
+totalActiveTime = duration - totalRestTime - totalDrillTime`}</Block>,
+      },
+    ],
+  },
+  {
+    icon: Sparkles,
+    title: "Popup detection",
+    blurb:
+      "A 'popup' is a deliberate burst — three or more consecutive strokes at high cadence. We report each one with timing, average, and peak rate.",
+    metrics: [
+      {
+        name: "Popup sequence",
+        what: "3 or more consecutive strokes with instantSpm > 24. Each sequence ends as soon as one stroke drops at or below 24 spm.",
+        inputs: "Per-stroke instantSpm series.",
+        formula: <Block>{`run = 0
+for each stroke s:
+  if s.instantSpm > 24: run += 1
+  else:
+    if run ≥ 3: emit popup { startTime, endTime,
+                              strokeCount = run,
+                              avgSpm, peakSpm }
+    run = 0`}</Block>,
+        notes: <>The 24-spm threshold is hard-coded across the codebase; lowering it would catch normal steady-state pieces, raising it would miss most starts.</>,
+      },
+    ],
+  },
+  {
+    icon: Repeat,
+    title: "Pieces (session segmentation)",
+    blurb:
+      "A piece is a continuous active block bounded by rest or drill segments. We only emit a piece if the active block is longer than 15 s — anything shorter is treated as a brief lull, not a piece.",
+    metrics: [
+      {
+        name: "Piece boundaries",
+        what: "All rest + drill segments are merged into a sorted list of breaks. The gaps between breaks (longer than 15 s) become candidate pieces, and a piece is kept only if it contains at least 5 detected strokes.",
+        inputs: "Rest segments, drill segments, total duration, per-stroke times.",
+        formula: <Block>{`breaks = sort( restSegments ∪ drillSegments, by start )
+cursor = 0
+for each br in breaks:
+  if br.start - cursor > 15 s:
+    candidate piece { start: cursor, end: br.start }
+  cursor = br.end
+if duration - cursor > 15 s:
+  candidate piece { start: cursor, end: duration }
+
+# Keep only candidates with ≥ 5 strokes
+pieces = candidates.filter(p =>
+  count(strokes whose time ∈ [p.start, p.end)) ≥ 5
+)`}</Block>,
+        notes: <>The 5-stroke minimum drops half-piece artifacts where the rower coasted in and out of a brief active window without really doing a piece.</>,
+      },
+    ],
+  },
+];
+
+export default function Methodology() {
+  const [, setLocation] = useLocation();
+
+  return (
+    <div className="min-h-screen bg-background">
+      {/* Header */}
+      <header className="border-b border-border bg-card">
+        <div className="container mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
+          <button onClick={() => setLocation("/")} className="flex items-center gap-2 text-foreground hover:opacity-80">
+            <Activity className="w-5 h-5 text-primary" />
+            <span className="font-semibold">House Cat Rowing</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setLocation("/about")}>How it works</Button>
+            <Button variant="default" size="sm" onClick={() => setLocation("/app")}>Open app <ArrowRight className="w-4 h-4 ml-1" /></Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Hero */}
+      <section className="container mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pt-12 pb-8">
+        <h1 className="text-3xl sm:text-4xl font-bold text-foreground">Metrics & methodology</h1>
+        <p className="mt-3 text-muted-foreground text-base sm:text-lg max-w-3xl">
+          Every number on the dashboard is computed in your browser from the raw accelerometer file you uploaded — no server-side analysis. This page lists every metric, what it means, what data it needs, and the exact math used to compute it.
+        </p>
+        <div className="mt-4 flex flex-wrap gap-2 text-xs text-muted-foreground">
+          <span className="px-2 py-1 rounded-md bg-muted">s1 = boat / stroke-coach sensor</span>
+          <span className="px-2 py-1 rounded-md bg-muted">s2 = oar sensor</span>
+          <span className="px-2 py-1 rounded-md bg-muted">mag = √(x² + y² + z²)</span>
+          <span className="px-2 py-1 rounded-md bg-muted">CV = standard deviation / mean × 100</span>
+        </div>
+      </section>
+
+      {/* Sections */}
+      <section className="container mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pb-16 space-y-10">
+        {SECTIONS.map(({ icon: Icon, title, blurb, metrics }) => (
+          <div key={title} className="space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                <Icon className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-xl font-semibold text-foreground">{title}</h2>
+                <p className="text-sm text-muted-foreground mt-1">{blurb}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3">
+              {metrics.map(m => (
+                <Card key={m.name}>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                      <CardTitle className="text-base">{m.name}</CardTitle>
+                      {m.units && <span className="text-xs text-muted-foreground font-mono">{m.units}</span>}
+                    </div>
+                    <CardDescription>{m.what}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="pt-0 space-y-2 text-sm">
+                    <p className="text-muted-foreground">
+                      <span className="text-foreground font-medium">Inputs: </span>
+                      {m.inputs}
+                    </p>
+                    <div>
+                      <p className="text-foreground font-medium text-sm">Formula</p>
+                      {m.formula}
+                    </div>
+                    {m.notes && <p className="text-xs text-muted-foreground">{m.notes}</p>}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        {/* Footer */}
+        <div className="border-t border-border pt-8 text-sm text-muted-foreground space-y-2">
+          <p>
+            All formulas above are implemented in <Code>src/pages/Analyzer.tsx</Code>. Threshold constants (rest factor, drill factor, popup SPM cutoff, oar-live gate, 1.5 s minimum stroke gap) are defined at the top of that file.
+          </p>
+          <p>
+            Past workouts saved before we started persisting the full dashboard snapshot still render this same dashboard — fields that require the raw waveform (oar pitch, feather, boat sync, popup timing, pieces, raw axes) show "—" until you re-upload the original file.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-3 pt-2">
+          <Button onClick={() => setLocation("/app")}>Open the analyzer <ArrowRight className="w-4 h-4 ml-1" /></Button>
+          <Button variant="outline" onClick={() => setLocation("/about")}>How to use the app</Button>
+        </div>
+      </section>
+    </div>
+  );
+}
