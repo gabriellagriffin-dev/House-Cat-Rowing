@@ -2145,31 +2145,103 @@ export default function Analyzer() {
         return d;
       });
 
-      // 4. For each stroke, locate the swing-angle local min (catch) and
-      //    local max (finish) inside a window centred on the boat-detected
-      //    stroke peak. This decouples angle estimation from boat-magnitude
-      //    threshold gating and snaps to true turn-around points.
+      // 4. For each stroke, locate the swing-angle CATCH (local min, handle
+      //    fully forward — the reversal from recovery back to drive) and
+      //    FINISH (local max, handle fully back — the reversal from drive
+      //    back to recovery).
+      //
+      //    Per the user's coaching model "the drive starts when the oar
+      //    handle changes directions", we walk outward from the boat-peak
+      //    index in each direction and stop at the FIRST swing-angle
+      //    reversal we encounter. This is the most literal possible
+      //    implementation of "where did the handle change direction?" and
+      //    is much more accurate than the previous wide-window global
+      //    min/max search, which was biased toward earlier minima sitting
+      //    in the previous recovery and later maxima sitting in the next
+      //    recovery — making the drive look 30–50% longer than it really
+      //    was and dragging R:D toward 1:1 instead of the canonical ~1:2.
+      //
+      //    Each walk is hard-capped at mid-cycle on its respective side so
+      //    a noisy/missing stroke can't make the catch leak into the
+      //    previous stroke's drive or the finish leak into the next.
+      //    `REVERSAL_EPS_DEG` (0.5°) tolerates micro-jitter on the lp'd
+      //    swing-angle signal without falsely declaring a reversal — a
+      //    real handle reversal swings several tens of degrees, so 0.5°
+      //    is well below any genuine extremum prominence.
+      const REVERSAL_EPS_DEG = 0.5;
+      // Binary-search helper: map stroke.time → nearest data-array index.
+      const timeToIdx = (t: number): number => {
+        let lo = 0, hi = data.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (data[mid].time < t) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
       for (let si = 0; si < strokes.length; si++) {
         const stroke = strokes[si];
         const prevT = si > 0 ? strokes[si - 1].time : Math.max(0, stroke.time - 3.5);
         const nextT = si < strokes.length - 1 ? strokes[si + 1].time : stroke.time + (stroke.time - prevT);
-        // Catch lies between mid-recovery and just after the boat peak; finish
-        // lies between just after the boat peak and mid-next-recovery.
-        const catchStart  = prevT + (stroke.time - prevT) * 0.20;
-        const catchEnd    = stroke.time + (nextT - stroke.time) * 0.10;
-        const finishStart = stroke.time + (nextT - stroke.time) * 0.10;
-        const finishEnd   = nextT - (nextT - stroke.time) * 0.20;
+        const peakIdx = timeToIdx(stroke.time);
+        // Hard caps: never walk past the midpoint of the recovery on
+        // either side. Those midpoints are guaranteed not to be reversals
+        // of the current stroke.
+        const leftLimitT  = prevT + (stroke.time - prevT) * 0.5;
+        const rightLimitT = stroke.time + (nextT - stroke.time) * 0.5;
+        const leftLimitIdx  = Math.max(0, timeToIdx(leftLimitT));
+        const rightLimitIdx = Math.min(data.length - 1, timeToIdx(rightLimitT));
 
-        let catchVal = Infinity,  catchIdx  = -1;
-        let finishVal = -Infinity, finishIdx = -1;
-        for (let i = 0; i < data.length; i++) {
-          const t = data[i].time;
-          if (t < catchStart) continue;
-          if (t > finishEnd) break;
-          if (t <= catchEnd   && swingAngle[i] < catchVal)  { catchVal  = swingAngle[i]; catchIdx  = i; }
-          if (t >= finishStart && swingAngle[i] > finishVal) { finishVal = swingAngle[i]; finishIdx = i; }
+        // Catch = walk LEFT from boat-peak while swing-angle is dropping
+        // (we're moving back through the drive toward the catch min).
+        // Stop when the angle starts rising again (we've passed the
+        // minimum) or we hit the safety cap.
+        let catchIdx = peakIdx;
+        for (let i = peakIdx - 1; i >= leftLimitIdx; i--) {
+          if (swingAngle[i] < swingAngle[catchIdx] - REVERSAL_EPS_DEG) {
+            catchIdx = i;
+          } else if (swingAngle[i] > swingAngle[catchIdx] + REVERSAL_EPS_DEG) {
+            break;
+          }
         }
-        if (catchIdx < 0 || finishIdx < 0) continue;
+        // Finish = walk RIGHT from boat-peak while swing-angle is rising
+        // (we're moving forward through the drive toward the finish max).
+        // Stop when the angle starts falling again.
+        let finishIdx = peakIdx;
+        for (let i = peakIdx + 1; i <= rightLimitIdx; i++) {
+          if (swingAngle[i] > swingAngle[finishIdx] + REVERSAL_EPS_DEG) {
+            finishIdx = i;
+          } else if (swingAngle[i] < swingAngle[finishIdx] - REVERSAL_EPS_DEG) {
+            break;
+          }
+        }
+        // Fallback when the walk-out never moved (boat peak sat exactly
+        // on a reversal because of smoothing, or the stroke has a very
+        // front-/back-loaded power profile). Instead of dropping the
+        // stroke, search a small symmetric window for the local min/max
+        // — still tighter than the original wide-window detector, but
+        // wide enough to recover the reversal.
+        const FALLBACK_SEC = 0.7;
+        const fbHalf = Math.max(2, Math.round(sampleRate * FALLBACK_SEC));
+        if (catchIdx === peakIdx) {
+          const lo = Math.max(leftLimitIdx, peakIdx - fbHalf);
+          let best = peakIdx, bestV = swingAngle[peakIdx];
+          for (let i = lo; i < peakIdx; i++) {
+            if (swingAngle[i] < bestV) { bestV = swingAngle[i]; best = i; }
+          }
+          catchIdx = best;
+        }
+        if (finishIdx === peakIdx) {
+          const hi = Math.min(rightLimitIdx, peakIdx + fbHalf);
+          let best = peakIdx, bestV = swingAngle[peakIdx];
+          for (let i = peakIdx + 1; i <= hi; i++) {
+            if (swingAngle[i] > bestV) { bestV = swingAngle[i]; best = i; }
+          }
+          finishIdx = best;
+        }
+        // If even the fallback couldn't move off the boat peak in BOTH
+        // directions, the angle signal is too flat to trust here.
+        if (finishIdx <= catchIdx) continue;
 
         const rawCatch  = swingAngle[catchIdx];
         const rawFinish = swingAngle[finishIdx];
@@ -2211,7 +2283,32 @@ export default function Analyzer() {
       const s2magVals = data.map(d => d.s2mag);
       const s2magStd  = stdOf(s2magVals, meanOf(s2magVals));
       const oarHeightValid = s2magStd > 0.5;
-      const lpV = oarHeightValid ? lp(data.map(d => d[verticalKey])) : [];
+      // The vertical-axis (pitch / feather / tap-down) signal needs a MUCH
+      // shorter low-pass than the swing-angle horizontals. A full stroke
+      // cycle is only 2–3 s, so the 1.5 s window above smears the squared
+      // drive midpoint and the feathered recovery midpoint together —
+      // |lpV[driveMid]| and |lpV[recMid]| end up nearly equal and
+      // acos(ratio) collapses to ~10–20° instead of the real ~90° rotation.
+      // ~0.12 s tracks the actual blade flip (which takes ~0.15–0.30 s)
+      // without re-introducing dynamic-acceleration noise.
+      const lpWinFast = Math.max(3, Math.round(sampleRate * 0.12));
+      const lpFast = (vals: number[]): number[] => {
+        const out = new Array<number>(vals.length);
+        let sum = 0;
+        const half = Math.floor(lpWinFast / 2);
+        for (let i = 0; i < vals.length; i++) {
+          sum += vals[i];
+          if (i >= lpWinFast) sum -= vals[i - lpWinFast];
+          const denom = Math.min(i + 1, lpWinFast);
+          const idx = Math.max(0, i - half);
+          out[idx] = sum / denom;
+        }
+        for (let i = vals.length - half; i < vals.length; i++) {
+          if (out[i] === undefined) out[i] = out[i - 1] ?? 0;
+        }
+        return out;
+      };
+      const lpV = oarHeightValid ? lpFast(data.map(d => d[verticalKey])) : [];
 
       // ── Independent oar-cycle stroke counter ─────────────────────────────
       // The user's physical model: at the catch the handle reverses from
